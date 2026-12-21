@@ -18,8 +18,9 @@ const PIPES = [
 // Qozon oldidagi po'lat qism: har liniyada 2 m, ichki kesimi PPR dan kichik emas
 const STEEL = [{ dn: 20, id: 21.2 }, { dn: 25, id: 27.1 }, { dn: 32, id: 35.9 }, { dn: 40, id: 41 }, { dn: 50, id: 53 }, { dn: 65, id: 68 }];
 const STEEL_M = 4;
-// Quvur yo'li: har burilish taxminan 1,6 m qo'shimcha quvurga teng hisoblanadi, shunda yo'l kam burilish bilan tanlanadi
-const TURN = 8;
+// Quvur yo'li: har burilish taxminan 3 m qo'shimcha quvurga teng hisoblanadi, shunda magistral kam burilish bilan,
+// radiatorlar yonidan ketma-ket o'tadi
+const TURN = 15;
 
 function fric(gLh, idMm) {
   const d = idMm / 1000, v = gLh / 3.6e6 / ((Math.PI / 4) * d * d), Re = Math.max((v * d) / 0.41e-6, 1);
@@ -208,7 +209,7 @@ export function computeHeating(p) {
     ...(collector ? [] : rads.map((r) => ({ x: r.x, y: r.y, floor: r.floor, load: r.power + ENC }))),
     ...out.manifolds.map((m) => ({ x: m.x, y: m.y, floor: m.floor, load: m.load + 2 * ENC })),
   ];
-  const net = multiFloor(p, boiler, mainTargets, { turn: TURN });
+  const net = multiFloor(p, boiler, mainTargets, { turn: TURN, farFirst: true });
   const split = (load) => { const n = Math.floor(load / ENC); return { n, w: load - n * ENC }; };
   for (const s of net.segs) Object.assign(s, { count: split(s.load).n, load: split(s.load).w });
   for (const q of net.risers) Object.assign(q, { count: split(q.load).n, load: split(q.load).w });
@@ -250,6 +251,12 @@ export function computeHeating(p) {
     q.dn = d.dn; q.id = d.id;
   }
   out.lens = sumL;
+  // Magistral radiator yonidan o'tib ketsa, radiator unga troynik bilan ulanadi (ketma-ket troynikli sxema)
+  const onRun = (s, [x, y]) => s.pts.some((q, i) => i && x >= Math.min(q[0], s.pts[i - 1][0]) && x <= Math.max(q[0], s.pts[i - 1][0]) && y >= Math.min(q[1], s.pts[i - 1][1]) && y <= Math.max(q[1], s.pts[i - 1][1]));
+  out.taps = collector ? [] : mainTargets.slice(0, rads.length).filter((t) => t.deg >= 2 && t.at).map((t) => {
+    const through = out.segs.filter((s) => s.floor === t.floor && onRun(s, t.at));
+    return { floor: t.floor, x: t.at[0], y: t.at[1], dn: Math.max(25, ...through.map((s) => s.dn)) };
+  });
   out.pipeTotal = Object.values(sumL).reduce((a, b) => a + b, 0);
   // Qozon oldidagi qism po'lat, shuncha PPR kamayadi
   const mainPipe = byCount ? pipe(mainDn) : size(Q, grav);
@@ -376,6 +383,8 @@ export function heatingBom(p, h) {
     if (R && p.radScheme !== "collector") bend[connDn] = (bend[connDn] || 0) + R * 2;
     for (const [dn, q] of sortDn(bend)) fit("hbend" + dn, "Otvod (tirsak) 90°", `Ø${dn}`, q * 2);
     for (const [dn, q] of sortDn(tf.half)) fit("hhalf" + dn, "Polotvod (yarim tirsak) 45°", `Ø${dn}`, q * 2);
+    // Magistral yonidan o'tgan radiatorlar uchun troynik: magistraldan radiator ulanishiga
+    for (const t of h.taps || []) { const s = t.dn === connDn ? `Ø${t.dn}` : `Ø${t.dn}×${connDn}×${t.dn}`; tf.tee[s] = (tf.tee[s] || 0) + 1; }
     for (const [s, q] of sortDn(tf.tee)) fit("htee" + s, s.includes("×") ? "Troynik, o'tuvchi (perexodnoy)" : "Troynik, teng", s, q * 2);
     for (const [s, q] of sortDn(tf.red)) fit("hred" + s, "O'tish muftasi (perexodnik)", s, q * 2);
     for (const [dn, l] of sortDn(h.lens)) {

@@ -119,9 +119,11 @@ function pathToNet(g, start, inNet) {
 export function routeTree(g, root, targets, walk) {
   const rootC = toCell(g, root.x, root.y);
   const net = new Set([rootC]), parent = new Map();
+  // Burilish hisobga olinadigan to'rda (isitish) avval eng uzoq nuqta ulanadi: magistral to'g'ri chiziqda boradi,
+  // yaqinlari unga qisqa tarmoq bilan troynikdan ulanadi
   const order = targets
     .map((t) => ({ t, c: toCell(g, t.x, t.y), far: Math.hypot(t.x - root.x, t.y - root.y) }))
-    .sort((a, b) => a.far - b.far);
+    .sort((a, b) => (g.farFirst ? b.far - a.far : a.far - b.far));
   const lines = [];
   for (const e of order) {
     if (net.has(e.c)) continue;
@@ -130,6 +132,10 @@ export function routeTree(g, root, targets, walk) {
     for (let k = 1; k < path.length; k++) { parent.set(path[k], path[k - 1]); net.add(path[k]); }
     lines.push(path);
   }
+  // Nuqtadagi quvurlar soni: 1 bo'lsa quvur shu yerda tugaydi, 2 va undan ko'p bo'lsa quvur nuqta yonidan o'tadi (troynik kerak)
+  const deg = new Map();
+  for (const [c, pc] of parent) { deg.set(c, (deg.get(c) || 0) + 1); deg.set(pc, (deg.get(pc) || 0) + 1); }
+  for (const e of order) { e.t.deg = deg.get(e.c) || 0; e.t.at = cellXY(g, e.c); }
   const load = new Map();
   for (const e of order) {
     for (let c = e.c; parent.has(c); c = parent.get(c)) load.set(c, (load.get(c) || 0) + (e.t.load || 0));
@@ -184,7 +190,7 @@ export function multiFloor(p, root, targets, opts = {}, cache = new Map(), walk)
   const base = floorOf(root), height = (p.h + (p.slab ?? 30)) / 100;
   const grid = (f) => {
     const key = f + JSON.stringify(opts);
-    if (!cache.has(key)) cache.set(key, Object.assign(buildGrid(fv(p, f), opts), { turn: opts.turn || 0 }));
+    if (!cache.has(key)) cache.set(key, Object.assign(buildGrid(fv(p, f), opts), { turn: opts.turn || 0, farFirst: !!opts.farFirst }));
     return cache.get(key);
   };
   const segs = [], risers = [];
