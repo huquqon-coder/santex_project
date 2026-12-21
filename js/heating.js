@@ -102,7 +102,9 @@ export function computeHeating(p) {
     const rest = uf ? Math.max(0, l.Q - uf.power) : l.Q;
     // Qo'lda boshqariladigan xonada foydalanuvchi qo'ygan radiatorlar, aks holda avtomatik joylar
     let entries;
-    if (r.radManual) entries = (p.radiators || []).filter((q) => q.room === r.id);
+    // noRads: "faqat iliq pol" variantini hisoblash uchun, radiator qo'yilmaydi
+    if (p.noRads) entries = [];
+    else if (r.radManual) entries = (p.radiators || []).filter((q) => q.room === r.id);
     else if (rest < l.Q * 0.05) entries = [];
     else {
       const spots = radiatorSpots(fv(p, f), r);

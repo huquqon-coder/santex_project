@@ -86,6 +86,16 @@ input:not([type=checkbox]), select { font: 14px var(--body); padding: 5px 7px; b
 .rep input { width: 120px; text-align: right; font-family: var(--mono); }
 .rep input.qty { width: 80px; }
 .rep td .xdel { opacity: .35; }
+.rep input.est { color: var(--muted); font-style: italic; }
+.reph { margin: 18px 0 0; }
+.rep.sys td:nth-child(2), .rep.sys th:nth-child(2) { text-align: right; color: inherit; }
+.rep tr.tot td { font-weight: 600; background: var(--panel); }
+.tblwrap { overflow-x: auto; }
+.rep.var td, .rep.var th { text-align: left; color: inherit; vertical-align: top; }
+.rep.var td.best { color: #2f7d4a; }
+.rep.var td.warn { color: #b3261e; }
+.varprices { margin-top: 8px; font-size: 13px; }
+.varprices summary { cursor: pointer; color: var(--muted); }
 .rep tr:hover .xdel, .rep .xdel:focus-visible { opacity: 1; }
 .hiddenrows { margin-top: 18px; max-width: 820px; }
 .hiddenrows ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
@@ -184,6 +194,8 @@ input:not([type=checkbox]), select { font: 14px var(--body); padding: 5px 7px; b
 @media print {
   .top, #tools, aside, .rephead button, .addrow, .xdel, .hiddenrows, .repparts { display: none !important; }
   .rep input { border: 0; background: none; }
+  .rep input.est { font-style: normal; color: inherit; }
+  .varprices { display: none !important; }
   .printbrand { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 2px solid #9c5219; padding-bottom: 8px; margin-bottom: 12px; font-size: 11px; color: #56666d; }
   .repacts { display: none !important; }
   body { background: #fff; color: #000; }

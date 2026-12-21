@@ -7,7 +7,7 @@ import { floorList, floorOf, fv, overlaps } from "./geometry.js";
 import { computeHeating, heatingBom, schemeParts } from "./heating.js";
 import { computeElectric, electricBom } from "./electric.js";
 import { computePlumbing, plumbingBom, pumped } from "./plumbing.js";
-import { EXTRA_GROUP, priceOf, renderReport } from "./report.js";
+import { EXTRA_GROUP, HEAT_PREFIX, priceOf, renderReport } from "./report.js";
 
 const $ = (id) => document.getElementById(id);
 const KEY = "santex-loyiha";
@@ -340,7 +340,7 @@ function renderSide() {
   $("side").innerHTML = selectionHtml() + resultHtml();
 }
 
-let repRows = [];
+let repRows = [], repVars = [];
 // Hisob bo'limlari: foydalanuvchi faqat keraklilarini hisobga oladi
 const REP_PARTS = [["heat", "Isitish"], ["elec", "Elektr"], ["plumb", "Santexnika"], ["extra", "Qo'lda qo'shilganlar"]];
 const partOn = (p, k) => p.repParts?.[k] !== false;
@@ -350,19 +350,66 @@ function renderParts() {
   $("repParts").innerHTML = `<span class="lbl">Hisobga kiritish:</span>` + REP_PARTS.map(([k, n]) =>
     `<label class="chk"><input type="checkbox" data-part="${k}" ${partOn(p, k) ? "checked" : ""}> ${n}</label>`).join("");
 }
+// Isitish qatorlari uch qismga bo'linadi: radiatorlar, iliq pol, umumiy qism (qozon, magistral, xavfsizlik, tutun yo'li)
+const RAD_KEYS = /^(rad_|panel_|radval$|mayev$|plugs$|brack$|conn$|pexal|hadapt$|l_rad$)/;
+const UFH_KEYS = /^(pex16|eps|damper|clips|screed|mix|l_ufh)$/;
+const S_RAD = HEAT_PREFIX + "radiatorlar", S_UFH = HEAT_PREFIX + "iliq pol", S_BASE = HEAT_PREFIX + "qozon va quvurlar";
+function heatRows(p, h) {
+  const manUfh = p.radScheme !== "collector";
+  return heatingBom(p, h).map((r) => ({
+    ...r,
+    s: RAD_KEYS.test(r.k) ? S_RAD : UFH_KEYS.test(r.k) || r.g === "Iliq pol" || (manUfh && /^(man_|mancab$|l_man$)/.test(r.k)) ? S_UFH : S_BASE,
+  }));
+}
+const SYS = { elec: "Elektr", plumb: "Santexnika", extra: "Qo'lda qo'shilganlar" };
+
+// Isitish variantlari: loyiha nusxasida xonalarning iliq poli va radiatorlari o'zgartirilib, qayta hisoblanadi
+let varCache = { key: "", list: [] };
+function heatVariants(p, res) {
+  const live = (r) => ROOM_TYPES[r.type].heated && floorOf(r) < (p.floors || 1);
+  const heated = p.rooms.filter(live);
+  if (!heated.length || !p.items.some((i) => i.kind === "boiler" && floorOf(i) < (p.floors || 1))) return [];
+  const { prices, hiddenRows, repParts, extras, name, ...shape } = p;
+  const key = JSON.stringify(shape);
+  if (varCache.key === key) return varCache.list;
+  const info = (vName, q, h, current) => ({
+    name: vName, current, rows: heatRows(q, h), kw: h.boilerKw, rads: h.rads.length, secs: h.secs,
+    ufhArea: (h.ufh || []).reduce((a, u) => a + (u.room.w * u.room.d) / 1e4, 0), pipe: (h.pipeTotal || 0) + (h.ufhPipe || 0) + Object.values(h.starLens || {}).reduce((a, b) => a + b, 0),
+    short: h.rooms.filter((x) => x.power < x.Q * 0.95).map((x) => x.r.name),
+  });
+  const make = (vName, ufh, noRads) => {
+    const q = JSON.parse(JSON.stringify(p));
+    q.rooms.forEach((r) => { if (live(r)) { r.ufh = ufh; if (noRads) r.radManual = false; } });
+    if (noRads) { q.radiators = []; q.noRads = true; }
+    return info(vName, q, computeHeating(q), false);
+  };
+  const ufhN = res.heat.rooms.filter((x) => x.ufh).length, radN = res.heat.rads.length;
+  const cur = info("Hozirgi loyiha", p, res.heat, true);
+  let list;
+  if (!ufhN) list = [{ ...cur, name: "Faqat radiatorlar" }, make("Faqat iliq pol", true, true)];
+  else if (!radN && ufhN === heated.length) list = [make("Faqat radiatorlar", false, false), { ...cur, name: "Faqat iliq pol" }];
+  else list = [make("Faqat radiatorlar", false, false), make("Faqat iliq pol", true, true), { ...cur, name: "Aralash" }];
+  varCache = { key, list };
+  return list;
+}
+function hideRows(p, rows) { const off = new Set(p.hiddenRows || []); return rows.filter((r) => !off.has(r.k)); }
+
 function renderRep() {
   const { p, res } = ctx;
   renderParts();
-  const extras = (p.extras || []).map((x) => ({ g: x.g || EXTRA_GROUP, k: "x_" + x.id, name: x.name, spec: x.spec, unit: x.unit, qty: x.qty, labor: !!x.labor, extra: x.id }));
+  const extras = (p.extras || []).map((x) => ({ g: x.g || EXTRA_GROUP, k: "x_" + x.id, name: x.name, spec: x.spec, unit: x.unit, qty: x.qty, labor: !!x.labor, extra: x.id, s: SYS.extra }));
   const on = (k) => partOn(p, k);
   const all = [
-    ...(on("heat") ? heatingBom(p, res.heat) : []), ...(on("elec") ? electricBom(p, res.elec) : []),
-    ...(on("plumb") ? plumbingBom(p, res.plumb) : []), ...(on("extra") ? extras : []),
+    ...(on("heat") ? heatRows(p, res.heat) : []), ...(on("elec") ? electricBom(p, res.elec).map((r) => ({ ...r, s: SYS.elec })) : []),
+    ...(on("plumb") ? plumbingBom(p, res.plumb).map((r) => ({ ...r, s: SYS.plumb })) : []), ...(on("extra") ? extras : []),
   ];
   const off = new Set(p.hiddenRows || []);
   const rows = all.filter((r) => !off.has(r.k));
   repRows = rows;
+  const variants = on("heat") ? heatVariants(p, res).map((v) => ({ ...v, rows: hideRows(p, v.rows) })) : [];
+  repVars = variants;
   renderReport($("report"), rows, p.prices, (k, v) => { p.prices[k] = v; save(); }, {
+    variants,
     hidden: all.filter((r) => off.has(r.k)),
     onHide: (k, hide) => {
       ctx.commit();
@@ -525,7 +572,7 @@ const exportRep = async (kind) => {
     if (kind === "pdf") {
       // Reja va 3D rasmlar bilan: rasmlar alohida, ko'rinmaydigan oynada chiziladi
       const sys = { heat: partOn(ctx.p, "heat"), elec: partOn(ctx.p, "elec"), plumb: partOn(ctx.p, "plumb") };
-      const meta = { name: ctx.p.name, project: ctx.p, parts: partNames(ctx.p) };
+      const meta = { name: ctx.p.name, project: ctx.p, parts: partNames(ctx.p), variants: repVars };
       if (fv(ctx.p, 0).rooms.length || ctx.p.rooms.length) {
         const { snapshots } = await import("./view3d.js");
         const total = 6 + ctx.p.rooms.filter((r) => floorOf(r) < (ctx.p.floors || 1)).length * 4;
@@ -535,7 +582,7 @@ const exportRep = async (kind) => {
       }
       btn.textContent = "PDF…";
       await exportPdf(repRows, price, meta);
-    } else await exportXlsx(repRows, price, { name: ctx.p.name, parts: partNames(ctx.p) });
+    } else await exportXlsx(repRows, price, { name: ctx.p.name, parts: partNames(ctx.p), variants: repVars });
   } catch (e) { console.error(e); alert("Fayl tayyorlanmadi: " + e.message); }
   finally { btn.disabled = false; btn.textContent = label; }
 };

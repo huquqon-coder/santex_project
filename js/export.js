@@ -2,6 +2,7 @@
 // PDF da uy rejasi o'lchamlari bilan, uyning va xonalarning 3D ko'rinishlari ham bo'ladi.
 import { ROOM_TYPES, WALL_MATERIALS } from "./model.js";
 import { bounds, floorList, fv, openingRect } from "./geometry.js";
+import { VAR_ROWS, systemSummary, variantSummary } from "./report.js";
 
 export const BRAND = { name: "Projecty", tagline: "Uy loyihasi va muhandislik tizimlari", site: "santex-project.netlify.app", color: "9C5219", dark: "172126" };
 
@@ -99,6 +100,30 @@ export async function exportXlsx(rows, price, meta) {
   const b = tot("Ish haqi", `SUMIF(G${first}:G${last},"Ish haqi",F${first}:F${last})`, t.totals.lab, 2);
   tot("Jami", `F${a}+F${b}`, t.totals.all, 11);
   row(() => "");
+  // Tizimlar bo'yicha jamlanma
+  const sys = systemSummary(rows, price);
+  const bar = (label) => { const r0 = row((r) => str(`A${r}`, label, 4) + ["B", "C", "D", "E", "F"].map((c) => `<c r="${c}${r}" s="4"/>`).join("")); merges.push(`A${r0}:F${r0}`); };
+  if (sys.length) {
+    bar("Tizimlar bo'yicha");
+    row((r) => [["A", "Tizim"], ["C", "Materiallar"], ["D", "Ish haqi"], ["E", "Jami, so'm"], ["F", "Ulushi"]].map(([c, h]) => str(`${c}${r}`, h, 3)).join("") + `<c r="B${r}" s="3"/>`, 20);
+    for (const q of sys) {
+      row((r) => str(`A${r}`, q.name, q.total ? 7 : 5) + `<c r="B${r}" s="5"/>` + num(`C${r}`, Math.round(q.mat)) + num(`D${r}`, Math.round(q.lab)) + num(`E${r}`, Math.round(q.all)) + str(`F${r}`, q.total ? "" : Math.round(q.share * 100) + " %", 5));
+    }
+    row(() => "");
+  }
+  // Isitish variantlari: har variant alohida ustunda
+  const vs = variantSummary(meta.variants || [], price);
+  if (vs.length) {
+    bar("Isitish variantlari");
+    const C = "BCDEF";
+    row((r) => str(`A${r}`, "", 3) + vs.map((v, i) => str(`${C[i]}${r}`, v.name + (v.current ? " (hozirgi)" : ""), 3)).join(""), 20);
+    for (const [label, f] of VAR_ROWS) {
+      const money = { Materiallar: "mat", "Ish haqi": "lab", Jami: "all" }[label], big = label === "Jami";
+      row((r) => str(`A${r}`, label, big ? 7 : 5) + vs.map((v, i) => (money ? num(`${C[i]}${r}`, Math.round(v[money]), big ? 11 : 2) : str(`${C[i]}${r}`, f(v), 5))).join(""));
+    }
+    row((r) => str(`A${r}`, "Qozon, quvur va xavfsizlik qismlari har variantda o'zicha hisoblangan. Elektr va santexnika bu yerga kirmaydi.", 6)); merges.push(`A${n}:F${n}`);
+    row(() => "");
+  }
   row((r) => str(`A${r}`, `${BRAND.name} · ${BRAND.site}. Hajmlar loyihadan hisoblangan, narxlar taxminiy.`, 6)); merges.push(`A${n}:F${n}`);
   const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
@@ -258,6 +283,30 @@ export function exportPdf(rows, price, meta) {
     const c = cols[i], tw = width(s, size, font === "F2");
     text(s, c.a === "r" ? X[i] + c.w - 4 - tw : X[i] + 4, y0, size, font, color);
   };
+  // Kichik jadval: sarlavha, ustun nomlari, qatorlar. widths da 0 bo'lgan ustunlar qolgan joyni teng bo'lib oladi
+  const miniTable = (title, head, widths, list, align) => {
+    const free = PW - 2 * M - widths.reduce((a, w) => a + w, 0), zero = widths.filter((w) => !w).length;
+    const ws = widths.map((w) => w || free / zero), xs = [];
+    ws.reduce((x0, w) => (xs.push(x0), x0 + w), M);
+    const put = (s, i, y0, font, color) => {
+      const tw = width(s, FS, font === "F2");
+      text(s, align === "r" && i ? xs[i] + ws[i] - 4 - tw : xs[i] + 4, y0, FS, font, color);
+    };
+    text(title, M, y, 10.5, "F2", brand); y -= 15;
+    rect(M, y - 5, PW - 2 * M, 16, dark);
+    head.forEach((h, i) => wrap(h, ws[i] - 8, FS, true).slice(0, 1).forEach((s) => put(s, i, y, "F2", "1 1 1")));
+    y -= 17;
+    for (const r of list) {
+      const lines = r.cells.map((c, i) => wrap(String(c), ws[i] - 8, FS, r.bold));
+      const h = Math.max(...lines.map((l) => l.length)) * LH;
+      if (r.bold) rect(M, y - h + LH - 6, PW - 2 * M, h + 2, "0.953 0.929 0.906");
+      lines.forEach((l, i) => l.forEach((s, k) => put(s, i, y - k * LH, r.bold || !i ? "F2" : "F1", dark)));
+      y -= h;
+      hline(y + LH - 7);
+      y -= 3;
+    }
+    y -= 12;
+  };
   // Logo: SVG koordinatalarida chiziladi, cm bilan joyiga va o'lchamiga keltiriladi (y pastga qarab)
   const K = 0.5523;
   const logo = (x0, top, s) => {
@@ -347,6 +396,20 @@ export function exportPdf(rows, price, meta) {
         text(fmtN(v) + " so'm", x0 + 12, y - 25, 13, "F2", i === 2 ? "1 1 1" : dark);
       });
       y -= 52;
+      // Tizimlar bo'yicha jamlanma va isitish variantlari
+      const sys = systemSummary(rows, price);
+      if (sys.length) {
+        miniTable("Tizimlar bo'yicha", ["Tizim", "Materiallar", "Ish haqi", "Jami, so'm", "Ulushi"], [170, 0, 0, 0, 50],
+          sys.map((x) => ({ bold: x.total, cells: [x.name, fmtN(x.mat), fmtN(x.lab), fmtN(x.all), x.total ? "" : Math.round(x.share * 100) + " %"] })), "r");
+      }
+      const vs = variantSummary(meta.variants || [], price);
+      if (vs.length) {
+        miniTable("Isitish variantlari", ["", ...vs.map((v) => v.name + (v.current ? " (hozirgi)" : ""))], [110, ...vs.map(() => 0)],
+          VAR_ROWS.map(([n, f]) => ({ bold: n === "Jami", cells: [n, ...vs.map(f)] })), "l");
+        wrap("Bitta uy uchun isitishning har xil yo'li. Qozon, quvur va xavfsizlik qismlari har variantda o'zicha hisoblangan.", PW - 2 * M, 7.5)
+          .forEach((s) => { text(s, M, y, 7.5, "F1", muted); y -= 10; });
+        y -= 8;
+      }
     }
     rect(M, y - 6, PW - 2 * M, 18, dark);
     ["Nomi", "O'lchami", "Miqdori", "Narxi, so'm", "Summa, so'm"].forEach((h, i) => cell(h, i, y, 8, "F2", "1 1 1"));
