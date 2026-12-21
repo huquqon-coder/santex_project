@@ -168,6 +168,7 @@ input:not([type=checkbox]), select { font: 14px var(--body); padding: 5px 7px; b
 #plan polyline { fill: none; pointer-events: none; stroke-linejoin: round; }
 #plan .ph { stroke: var(--hot); stroke-width: 4; }
 #plan .pc { stroke: var(--cold); stroke-width: 4; }
+#plan .ph.attic { stroke-dasharray: 14 7; opacity: .85; }
 #plan .ps { stroke: var(--sew); }
 #plan .pe { stroke: var(--elec); stroke-width: 3; }
 #plan .rad { fill: var(--panel); stroke: var(--fg); stroke-width: 2.5; cursor: move; }

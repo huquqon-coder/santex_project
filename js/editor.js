@@ -361,10 +361,16 @@ export class Editor {
   heat(o, h) {
     const f = this.ctx.floor;
     // Magistral yo'g'onroq chiziladi, har bo'lak ustida quvur diametri
+    // Issiq liniya cherdakdan alohida yursa, u uzuq chiziq bilan o'z yo'lida chiziladi
     for (const s of h.segs.filter((q) => onFloor(q, f))) {
       const w = s.main ? 6 : 4;
-      o.push(this.line(s.pts, "ph", -5, w)); o.push(this.line(s.pts, "pc", 5, w));
+      if (!h.supSegs) o.push(this.line(s.pts, "ph", -5, w));
+      o.push(this.line(s.pts, "pc", h.supSegs ? 0 : 5, w));
       this.tag(o, s.pts, `Ø${s.dn}`, "pl hd2", 16, 0.8);
+    }
+    for (const s of (h.supSegs || []).filter((q) => onFloor(q, f))) {
+      o.push(this.line(s.pts, "ph attic", 0, s.main ? 6 : 4));
+      this.tag(o, s.pts, `Ø${s.dn}`, "pl hd2", -16, 0.8);
     }
     for (const q of h.risers || []) o.push(`<circle class="rs2" cx="${q.x}" cy="${q.y}" r="13"><title>Stoyak, Ø${q.dn || ""}</title></circle>`);
     for (const u of (h.ufh || []).filter((q) => onFloor(q, f))) {

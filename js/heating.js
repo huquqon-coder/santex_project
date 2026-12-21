@@ -210,9 +210,16 @@ export function computeHeating(p) {
     ...out.manifolds.map((m) => ({ x: m.x, y: m.y, floor: m.floor, load: m.load + 2 * ENC })),
   ];
   const net = multiFloor(p, boiler, mainTargets, { turn: TURN, farFirst: true });
+  // Issiq suv cherdakdan tushsa, u yerda devor yo'q: issiq liniya alohida, to'g'riroq yo'l bilan tortiladi.
+  // Cherdak faqat uy ustida, tashqarisi qimmat; eshik va devorlar to'siq emas
+  const supTargets = grav ? mainTargets.map((t) => ({ ...t })) : null;
+  const sup = grav ? multiFloor(p, boiler, supTargets, { turn: TURN, farFirst: true, door: 1.1, wall: 1.1, outside: 6 }) : null;
   const split = (load) => { const n = Math.floor(load / ENC); return { n, w: load - n * ENC }; };
-  for (const s of net.segs) Object.assign(s, { count: split(s.load).n, load: split(s.load).w });
-  for (const q of net.risers) Object.assign(q, { count: split(q.load).n, load: split(q.load).w });
+  for (const n of [net, sup].filter(Boolean)) {
+    for (const s of n.segs) Object.assign(s, { count: split(s.load).n, load: split(s.load).w });
+    for (const q of n.risers) Object.assign(q, { count: split(q.load).n, load: split(q.load).w });
+  }
+  if (sup && !sup.ok) warnings.push("Cherdakda ba'zi radiatorlarga issiq suv yo'li topilmadi.");
   if (!net.ok) warnings.push("Ba'zi radiatorlarga quvur yo'li topilmadi.");
   out.risers = net.risers;
   if (net.risers.some((q) => q.auto)) warnings.push("Stoyak avtomatik joylandi. Reja bo'limida o'zingiz qo'yishingiz mumkin.");
@@ -239,12 +246,15 @@ export function computeHeating(p) {
   const pipe = (dn) => PIPES.find((d) => d.dn === dn);
   const pick = (s) => (byCount ? pipe(s.count >= 2 ? mainDn : 25) : size(s.load, grav));
   out.mainDn = byCount ? mainDn : null;
-  const sumL = {};
-  out.segs = net.segs.map((s) => {
+  // Quvur uzunligi diametr bo'yicha. Issiq liniya alohida bo'lmasa, qaytish bilan bir xil yo'l: ikki baravar
+  const sumL = {}, lines = sup ? 1 : 2;
+  const sized = (list) => list.map((s) => {
     const d = pick(s), len = segLen(s);
-    sumL[d.dn] = (sumL[d.dn] || 0) + len * 2;
+    sumL[d.dn] = (sumL[d.dn] || 0) + len * lines;
     return { ...s, dn: d.dn, id: d.id, len, main: s.count >= 2 };
   });
+  out.segs = sized(net.segs);
+  out.supSegs = sup ? sized(sup.segs) : null;
   for (const q of net.risers) {
     const d = pick(q);
     sumL[d.dn] = (sumL[d.dn] || 0) + q.len * 2;
@@ -253,10 +263,12 @@ export function computeHeating(p) {
   out.lens = sumL;
   // Magistral radiator yonidan o'tib ketsa, radiator unga troynik bilan ulanadi (ketma-ket troynikli sxema)
   const onRun = (s, [x, y]) => s.pts.some((q, i) => i && x >= Math.min(q[0], s.pts[i - 1][0]) && x <= Math.max(q[0], s.pts[i - 1][0]) && y >= Math.min(q[1], s.pts[i - 1][1]) && y <= Math.max(q[1], s.pts[i - 1][1]));
-  out.taps = collector ? [] : mainTargets.slice(0, rads.length).filter((t) => t.deg >= 2 && t.at).map((t) => {
-    const through = out.segs.filter((s) => s.floor === t.floor && onRun(s, t.at));
+  const taps = (targets, segs) => collector ? [] : targets.slice(0, rads.length).filter((t) => t.deg >= 2 && t.at).map((t) => {
+    const through = segs.filter((s) => s.floor === t.floor && onRun(s, t.at));
     return { floor: t.floor, x: t.at[0], y: t.at[1], dn: Math.max(25, ...through.map((s) => s.dn)) };
   });
+  out.taps = taps(mainTargets, out.segs);
+  out.supTaps = sup ? taps(supTargets, out.supSegs) : null;
   out.pipeTotal = Object.values(sumL).reduce((a, b) => a + b, 0);
   // Qozon oldidagi qism po'lat, shuncha PPR kamayadi
   const mainPipe = byCount ? pipe(mainDn) : size(Q, grav);
@@ -265,7 +277,7 @@ export function computeHeating(p) {
   out.steelPipe = wallGas ? null : STEEL.find((d) => d.id >= mainPipe.id) || STEEL[STEEL.length - 1];
   if (out.steelPipe && sumL[mainPipe.dn]) sumL[mainPipe.dn] = Math.max(0, sumL[mainPipe.dn] - STEEL_M);
 
-  const volPipes = out.segs.reduce((a, s) => a + (Math.PI / 4) * (s.id / 100) ** 2 * s.len * 2 * 10, 0);
+  const volPipes = [...out.segs, ...(out.supSegs || out.segs)].reduce((a, s) => a + (Math.PI / 4) * (s.id / 100) ** 2 * s.len * 10, 0);
   out.volume = rads.reduce((a, x) => a + x.litre, 0) + volPipes + 40 + out.ufhPipe * 0.113;
   out.tank = Math.ceil((out.volume * 0.06) / 10) * 10;
   out.vessel = [8, 12, 18, 24, 35, 50, 80].find((v) => v >= (out.volume * 0.04) / (1 - 1.5 / 3)) || 100;
@@ -371,29 +383,38 @@ export function heatingBom(p, h) {
     rows.push({ g: "Isitish ishi", k: "l_ufh", name: "Iliq pol yotqizish", unit: "m²", qty: Math.ceil(area), labor: true });
   }
   if (h.manifolds?.length) rows.push({ g: "Isitish ishi", k: "l_man", name: "Kollektorni o'rnatish va sozlash", unit: "dona", qty: h.manifolds.length, labor: true });
-  // PPR fitinglari quvur yo'lidan, diametr bo'yicha; issiq va qaytish liniyasi bir xil, shuning uchun ikki baravar
+  // PPR fitinglari quvur yo'lidan, diametr bo'yicha. Issiq liniya cherdakdan alohida yursa, har liniya o'zicha sanaladi,
+  // aks holda ikkalasi bir xil yo'ldan: qaytish liniyasi ikki marta olinadi
   const pipeL = h.pipeTotal || 0, mainDn = h.steelPipe?.dn || Math.max(...Object.keys(h.lens).map(Number), 25);
   if (pipeL) {
     const F = "Isitish: PPR fitinglar", fit = (k, name, spec, q) => q > 0 && rows.push({ g: F, k, name, spec, unit: "dona", qty: Math.ceil(q) });
     const roots = [{ x: h.boiler.x, y: h.boiler.y, floor: h.boiler.floor || 0 }, ...(h.risers || []).map((q) => ({ x: q.x, y: q.y, floor: q.to }))];
-    const tf = treeFittings(h.segs, roots);
+    const lineFit = (segs, taps) => {
+      const f = treeFittings(segs, roots);
+      // Magistral yonidan o'tgan radiatorlar uchun troynik: magistraldan radiator ulanishiga
+      for (const t of taps || []) { const s = t.dn === connDn ? `Ø${t.dn}` : `Ø${t.dn}×${connDn}×${t.dn}`; f.tee[s] = (f.tee[s] || 0) + 1; }
+      return f;
+    };
+    const ret = lineFit(h.segs, h.taps), hot = h.supSegs ? lineFit(h.supSegs, h.supTaps) : ret;
+    const add = (k) => { const o = {}; for (const src of [ret[k], hot[k]]) for (const [x, n] of Object.entries(src)) o[x] = (o[x] || 0) + n; return o; };
+    const tf = { bend: add("bend"), half: add("half"), tee: add("tee"), red: add("red") };
     const sortDn = (o) => Object.entries(o).sort((a, b) => parseFloat(a[0].replace("Ø", "")) - parseFloat(b[0].replace("Ø", "")));
     // Har radiatorga ikki liniya: devordan radiatorga ikkitadan otvod
     const bend = { ...tf.bend };
-    if (R && p.radScheme !== "collector") bend[connDn] = (bend[connDn] || 0) + R * 2;
-    for (const [dn, q] of sortDn(bend)) fit("hbend" + dn, "Otvod (tirsak) 90°", `Ø${dn}`, q * 2);
-    for (const [dn, q] of sortDn(tf.half)) fit("hhalf" + dn, "Polotvod (yarim tirsak) 45°", `Ø${dn}`, q * 2);
-    // Magistral yonidan o'tgan radiatorlar uchun troynik: magistraldan radiator ulanishiga
-    for (const t of h.taps || []) { const s = t.dn === connDn ? `Ø${t.dn}` : `Ø${t.dn}×${connDn}×${t.dn}`; tf.tee[s] = (tf.tee[s] || 0) + 1; }
-    for (const [s, q] of sortDn(tf.tee)) fit("htee" + s, s.includes("×") ? "Troynik, o'tuvchi (perexodnoy)" : "Troynik, teng", s, q * 2);
-    for (const [s, q] of sortDn(tf.red)) fit("hred" + s, "O'tish muftasi (perexodnik)", s, q * 2);
+    if (R && p.radScheme !== "collector") bend[connDn] = (bend[connDn] || 0) + R * 4;
+    for (const [dn, q] of sortDn(bend)) fit("hbend" + dn, "Otvod (tirsak) 90°", `Ø${dn}`, q);
+    for (const [dn, q] of sortDn(tf.half)) fit("hhalf" + dn, "Polotvod (yarim tirsak) 45°", `Ø${dn}`, q);
+    for (const [s, q] of sortDn(tf.tee)) fit("htee" + s, s.includes("×") ? "Troynik, o'tuvchi (perexodnoy)" : "Troynik, teng", s, q);
+    for (const [s, q] of sortDn(tf.red)) fit("hred" + s, "O'tish muftasi (perexodnik)", s, q);
     for (const [dn, l] of sortDn(h.lens)) {
       if (l < 0.1) continue;
       fit("hcoup" + dn, "Mufta (ulash)", `Ø${dn}`, Math.floor(l / 4) + 1);
       fit("hclip" + dn, "Quvur qisqichi (klips)", `Ø${dn}`, l / 0.7);
     }
     if (R && p.radScheme !== "collector") fit("hadapt", "Adapter, radiator kraniga", `Ø${connDn} × 1/2"`, R * 2);
-    rows.push({ g: G, k: "hins", name: "Quvur izolyatsiyasi, issiq bo'lmagan joylarda", spec: "Ø25–" + mainDn, unit: "m", qty: Math.ceil(Math.min(pipeL, 6 + (p.loop === "open" ? p.h / 100 + 2 : 0))) });
+    // Cherdak isitilmaydi: u yerdagi issiq liniya to'liq izolyatsiya qilinadi
+    const attic = (h.supSegs || []).filter((s) => (s.floor || 0) === (p.floors || 1) - 1).reduce((a, s) => a + s.len, 0);
+    rows.push({ g: G, k: "hins", name: h.supSegs ? "Quvur izolyatsiyasi: cherdakdagi issiq liniya va issiq bo'lmagan joylar" : "Quvur izolyatsiyasi, issiq bo'lmagan joylarda", spec: "Ø25–" + mainDn, unit: "m", qty: Math.ceil(Math.min(pipeL, 6 + (p.loop === "open" ? p.h / 100 + 2 : 0)) + attic * 1.05) });
   }
   // Qozon uzeli
   rows.push({ g: G, k: "bunion", name: "Qozon ulash amerikankasi", spec: wallGas ? "3/4\"" : mainDn >= 40 ? "1 1/2\"" : "1 1/4\"", unit: "dona", qty: 2 });

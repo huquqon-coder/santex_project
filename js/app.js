@@ -285,6 +285,7 @@ function resultHtml() {
       field("pPipe", "Quvur diametri", sel("pPipe", [["count", "Magistral 32/40, radiatorga 25"], ["calc", "Gidravlik hisob bo'yicha"]], p.pipeRule || "count")) +
       (p.pipeRule !== "calc" ? field("pMainAt", "Shuncha radiatordan boshlab magistral 40 mm", numI("pMainAt", p.mainAt || 7, 2, 40, 1)) +
         `<p class="hint">Hozir ${h.rads.length} ta radiator: magistral Ø${h.mainDn || 32}, magistraldan radiatorga Ø25. Rejada har quvur ustida diametri yozilgan.</p>` : "") +
+      (h.supSegs ? `<p class="hint">Issiq suv cherdakdan yuradi: rejada uzuq qizil chiziq, u devorlarga qaramay to'g'riroq tortilgan va to'liq izolyatsiya qilinadi. Ko'k chiziq poldagi qaytish liniyasi.</p>` : "") +
       field("pRad", "Radiatorlar", sel("pRad", Object.entries(RAD_KINDS).map(([k, v]) => [k, v.name]), p.radType || "cast")) +
       (p.radType === "panel" ? `<div class="row">` + field("pPtype", "Panel turi", sel("pPtype", PANEL_TYPES.map((t) => [String(t), String(t)]), String(p.panelType || 22))) +
         field("pPh", "Balandligi, mm", sel("pPh", PANEL_HEIGHTS.map((t) => [String(t), String(t)]), String(p.panelH || 500))) + `</div>` : "") +

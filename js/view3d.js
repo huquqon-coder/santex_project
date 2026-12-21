@@ -419,13 +419,14 @@ export class View3D {
   }
   heating(p, h, H, pitD, f, all, opt = {}) {
     const top = h.topSupply, YA = H + 0.15, ySup = top ? YA : 0.17, yRet = 0.08;
-    const segs = h.segs.filter((q) => floorOf(q) === f);
-    for (const s of segs) {
-      const r = Math.min(0.035, s.id / 2000 + 0.006);
-      this.run(s.pts, ySup, r, this.mat.hot, -5); this.run(s.pts, yRet, r, this.mat.blue, 5);
-    }
+    // Issiq liniya cherdakdan alohida yursa (supSegs), o'z yo'lida chiziladi; aks holda qaytish bilan bir yo'ldan, yonma-yon
+    const segs = h.segs.filter((q) => floorOf(q) === f), hotSegs = h.supSegs ? h.supSegs.filter((q) => floorOf(q) === f) : segs;
+    const sOff = h.supSegs ? 0 : -5, rOff = h.supSegs ? 0 : 5;
+    const rad = (s) => Math.min(0.035, s.id / 2000 + 0.006);
+    for (const s of hotSegs) this.run(s.pts, ySup, rad(s), this.mat.hot, sOff);
+    for (const s of segs) this.run(s.pts, yRet, rad(s), this.mat.blue, rOff);
     // Ulanishlar quvurga to'g'ri burchak ostida keladi: avval bir o'q bo'ylab, keyin ikkinchisi bo'ylab
-    const lines = (off) => segs.flatMap((s) => s.pts.slice(1).map((q, i) => [[m(s.pts[i][0] + off), m(s.pts[i][1] + off)], [m(q[0] + off), m(q[1] + off)]]));
+    const lines = (off, list = segs) => list.flatMap((s) => s.pts.slice(1).map((q, i) => [[m(s.pts[i][0] + off), m(s.pts[i][1] + off)], [m(q[0] + off), m(q[1] + off)]]));
     // Quvur uchlari (boshqa bo'lakka tegmaydigan nuqtalar): oxirgi radiator shu uchga ulanadi, dum qolmaydi
     const leaves = (L) => {
       const cnt = new Map(), k = (q) => q[0].toFixed(3) + ":" + q[1].toFixed(3);
@@ -434,7 +435,7 @@ export class View3D {
         : Math.abs(q[1] - a[1]) < 1e-6 && q[0] > Math.min(a[0], b[0]) + 1e-6 && q[0] < Math.max(a[0], b[0]) - 1e-6));
       return L.flatMap(([a, b]) => [a, b]).filter((q) => cnt.get(k(q)) === 1 && !inside(q));
     };
-    const supL = lines(-5), retL = lines(5), supE = leaves(supL), retE = leaves(retL);
+    const supL = lines(sOff, hotSegs), retL = lines(rOff), supE = leaves(supL), retE = leaves(retL);
     const near = (L, x, z, ends) => {
       const e = ends?.map((q) => ({ q, d: Math.hypot(q[0] - x, q[1] - z) })).sort((a, b) => a.d - b.d)[0];
       if (e && e.d < 0.45) return e.q;
@@ -487,14 +488,14 @@ export class View3D {
       this.place(P.manifold(mf.ports), wx, 0.25, wz, w.ix, w.iz);
       // Magistraldan kollektorgacha: issiq yuqori, qaytish pastki taroqqa
       const xs = Math.abs(w.ix) > 0.5;
-      link(near(supL, wx, wz), [wx - 0.05, wz - 0.05], ySup, 0.016, this.mat.hot, xs);
-      link(near(retL, wx, wz), [wx + 0.05, wz + 0.05], yRet, 0.016, this.mat.blue, xs);
+      link(near(supL, wx, wz, supE), [wx - 0.05, wz - 0.05], ySup, 0.016, this.mat.hot, xs);
+      link(near(retL, wx, wz, retE), [wx + 0.05, wz + 0.05], yRet, 0.016, this.mat.blue, xs);
     }
     // Qavatlararo stoyak shu qavatdagi magistralga ulanadi
     for (const q of (h.risers || []).filter((r) => r.from === f || r.to === f)) {
       const r = Math.min(0.03, (q.id || 30) / 2000 + 0.006);
-      link(near(supL, m(q.x - 5), m(q.y - 5)), [m(q.x - 5), m(q.y - 5)], ySup, r, this.mat.hot, true);
-      link(near(retL, m(q.x + 5), m(q.y + 5)), [m(q.x + 5), m(q.y + 5)], yRet, r, this.mat.blue, true);
+      link(near(supL, m(q.x - 5), m(q.y - 5), supE), [m(q.x - 5), m(q.y - 5)], ySup, r, this.mat.hot, true);
+      link(near(retL, m(q.x + 5), m(q.y + 5), retE), [m(q.x + 5), m(q.y + 5)], yRet, r, this.mat.blue, true);
     }
     const b = h.boiler;
     if (!b || floorOf(b) !== f) return;
@@ -508,8 +509,8 @@ export class View3D {
     this.tube(V(sx, bTop, sz), V(sx, yS, sz), main, steel);
     this.tube(V(sx, yS, sz), V(sx, ySup, sz), main, this.mat.hot);
     // Qozon stoyagi va qaytish tuguni magistralning boshiga ulanadi
-    link([sx, sz], near(supL, sx, sz), ySup, main, this.mat.hot, true);
-    link([rx, rz], near(retL, rx, rz), yRet, main, this.mat.blue, true);
+    link([sx, sz], near(supL, sx, sz, supE), ySup, main, this.mat.hot, true);
+    link([rx, rz], near(retL, rx, rz, retE), yRet, main, this.mat.blue, true);
     // Qaytish tuguni qozon yonida
     const yLow = y0 + 0.3, nx = rx + 0.75, nz = rz;
     this.tube(V(rx, yRet, rz), V(nx, yRet, nz), main, this.mat.blue);
