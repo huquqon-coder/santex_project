@@ -115,6 +115,11 @@ input:not([type=checkbox]), select { font: 14px var(--body); padding: 5px 7px; b
 
 /* Reja */
 #plan .w { fill: var(--wall); }
+#plan.hand, #plan.hand * { cursor: grab !important; }
+#plan.grab, #plan.grab * { cursor: grabbing !important; }
+#plan .pw { stroke: var(--wall); stroke-linejoin: miter; stroke-miterlimit: 3; }
+#plan .hd.vx { cursor: move; }
+#plan .hd.md { cursor: copy; fill: var(--panel); stroke: var(--accent); }
 #plan .r { fill: var(--room); stroke: none; cursor: move; }
 #plan .r.cold { fill: var(--coldroom); }
 #plan .r.s { fill: color-mix(in srgb, var(--accent) 14%, var(--room)); }

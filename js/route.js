@@ -1,5 +1,6 @@
 // Quvur va kabellarni to'r bo'ylab yo'naltirish. Devor yonidan yuradi, devorni kamroq teshadi.
-import { bounds, floorList, floorOf, fv, inRoom, nearestWall, openGroups, openingRect, roomAt, sharedSpan } from "./geometry.js";
+import { bounds, floorList, floorOf, fv, inOpening, inRoom, inWallOf, nearestWall, openGroups, openingRect, roomAt, sharedSpan } from "./geometry.js";
+import { clampInto, edgeDist } from "./shape.js";
 
 const SIZE = 20;
 
@@ -9,10 +10,13 @@ function beamZone(p, o) {
   const q = openingRect(p, o), r = p.rooms.find((x) => x.id === o.room), sp = r && sharedSpan(p, r, o.side, o.off);
   if (!q) return null;
   return {
-    x: q.x, y: q.y, axis: q.axis, len: o.w, t: p.wallT,
+    x: q.x, y: q.y, axis: q.axis, f: q.f, len: q.f ? q.f.len : o.w, t: p.wallT,
     endA: !!sp && o.off - o.w / 2 - sp[0] < 5, endB: !!sp && sp[1] - o.off - o.w / 2 < 5,
   };
 }
+// Nuqtaning rigel bo'ylab (u) va unga ko'ndalang (v) joyi
+const local = (z, x, y) => (z.f ? [(x - z.f.cx) * z.f.tx + (y - z.f.cy) * z.f.ty + z.len / 2, (x - z.f.cx) * z.f.nx + (y - z.f.cy) * z.f.ny + z.t / 2]
+  : z.axis === "h" ? [x - z.x, y - z.y] : [y - z.y, x - z.x]);
 // Quvur rigel ostidagi ochiq joyni o'rtasidan kesib o'tadimi yoki ochiq xona o'rtasidan, odam yuradigan joydan boradimi
 export function crossesBeam(p, segs) {
   const zones = p.openings.filter((o) => o.kind === "beam").map((o) => beamZone(p, o)).filter(Boolean);
@@ -29,6 +33,14 @@ export function crossesBeam(p, segs) {
   if (far > 100) return true;
   return zones.some((z) => segs.some((s) => s.pts.some((b, i) => {
     if (!i) return false;
+    if (z.f) {
+      const a = s.pts[i - 1], n = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / 10));
+      for (let k = 0; k <= n; k++) {
+        const [u, v] = local(z, a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n);
+        if (Math.abs(v - z.t / 2) < 10 && u > (z.endA ? BEAM_EDGE : 0) && u < z.len - (z.endB ? BEAM_EDGE : 0)) return true;
+      }
+      return false;
+    }
     const a = s.pts[i - 1], k = z.axis === "h" ? 0 : 1, base = k ? [z.y, z.x] : [z.x, z.y];
     const u = [a[k] - base[0], b[k] - base[0]].sort((m, n) => m - n), v = [a[1 - k] - base[1], b[1 - k] - base[1]].sort((m, n) => m - n);
     return v[0] < z.t / 2 && v[1] > z.t / 2 && u[1] > (z.endA ? BEAM_EDGE : 0) && u[0] < z.len - (z.endB ? BEAM_EDGE : 0);
@@ -53,20 +65,20 @@ export function buildGrid(p, { door = 30, wall = 4, outside = 3, beam = door, op
       const r = p.rooms.find((q) => inRoom(q, x, y));
       let c;
       if (r) {
-        const edge = Math.min(x - r.x, r.x + r.w - x, y - r.y, r.y + r.d - y);
+        const edge = edgeDist(r, x, y);
         c = edge < 35 ? 0.7 : openRooms.has(r.id) ? open : 1.1;
       } else {
-        const inWall = p.rooms.some((q) => x > q.x - p.wallT && x < q.x + q.w + p.wallT && y > q.y - p.wallT && y < q.y + q.d + p.wallT);
+        const inWall = p.rooms.some((q) => inWallOf(q, p.wallT, x, y));
         c = inWall ? wall : outside;
       }
       for (const { o, q } of rects) {
-        if (x > q.x - 20 && x < q.x + q.w + 20 && y > q.y - 20 && y < q.y + q.d + 20) {
+        if (q.f ? inOpening(q, x, y, 20) : x > q.x - 20 && x < q.x + q.w + 20 && y > q.y - 20 && y < q.y + q.d + 20) {
           if (o.kind !== "window") c = Math.max(c, door);
         }
       }
       // Rigel ostida devor yo'q: quvur o'rtadan emas, yon devor bo'ylab, ochiq joyning chetidan o'tadi
       for (const z of beams) {
-        const [u, v] = z.axis === "h" ? [x - z.x, y - z.y] : [y - z.y, x - z.x];
+        const [u, v] = local(z, x, y);
         if (u < 0 || u > z.len || v < -40 || v > z.t + 40) continue;
         if ((z.endA && u < BEAM_EDGE) || (z.endB && z.len - u < BEAM_EDGE)) { if (v > -20 && v < z.t + 20) c = Math.min(beam, 0.9); }
         else if (v > -20 && v < z.t + 20) c = beam;
@@ -221,7 +233,7 @@ export function riserPoint(p, root, f) {
   if (set) return { x: set.x, y: set.y, auto: false };
   let best = null;
   for (const r of fv(p, f).rooms) {
-    const x = Math.max(r.x + 15, Math.min(r.x + r.w - 15, root.x)), y = Math.max(r.y + 15, Math.min(r.y + r.d - 15, root.y));
+    const { x, y } = r.pts ? clampInto(r, root.x, root.y, 15) : { x: Math.max(r.x + 15, Math.min(r.x + r.w - 15, root.x)), y: Math.max(r.y + 15, Math.min(r.y + r.d - 15, root.y)) };
     const d = Math.hypot(x - root.x, y - root.y);
     if (!best || d < best.d) best = { x, y, d, auto: true };
   }

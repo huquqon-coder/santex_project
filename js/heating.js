@@ -1,6 +1,7 @@
 // Issiqlik yo'qotish, radiator tanlash, quvur yo'li va o'zi aylanish tekshiruvi.
 import { ROOM_TYPES, WALL_MATERIALS } from "./model.js";
-import { SIDES, coverage, extLength, floorList, floorOf, fv, isExterior, neighbour, onBeam, openGroups, sideInfo, openingRect } from "./geometry.js";
+import { cornerExtra, coverage, extLength, floorList, floorOf, fv, isExterior, neighbour, onBeam, openGroups, inOpening, sideInfo, sidesOf, openingRect } from "./geometry.js";
+import { roomArea, roomPer } from "./shape.js";
 import { buildGrid, crossesBeam, multiFloor, riserPoint, routeTree, segLen } from "./route.js";
 import { MAX_LOOP, entryPoint, meander, ufhRoom } from "./ufh.js";
 import { RAD_KINDS, sizeRad, unitMax } from "./radiators.js";
@@ -31,7 +32,7 @@ function fric(gLh, idMm) {
 function roomLoss(all, r, wallU, ti) {
   const p = fv(all, floorOf(r)), f = floorOf(r);
   const t = { ...ROOM_TYPES[r.type], ti };
-  const A = (r.w * r.d) / 1e4, h = p.h / 100, dT = t.ti - p.tout;
+  const A = roomArea(r) / 1e4, h = p.h / 100, dT = t.ti - p.tout;
   // Ustida isitiladigan qavat bo'lsa shiftdan, ostida bo'lsa poldan issiqlik yo'qolmaydi
   const openTop = f + 1 < (all.floors || 1) ? 1 - coverage(all, r, f + 1) : 1;
   const openBottom = f > 0 ? 1 - coverage(all, r, f - 1) : 1;
@@ -43,9 +44,9 @@ function roomLoss(all, r, wallU, ti) {
     if (o.kind === "window") Awin += a; else Adoor += a;
   }
   // Tashqi devor uzunligi burchak qalinligi bilan olinadi
-  const L = SIDES.reduce((s, q) => {
+  const L = sidesOf(r).reduce((s, q) => {
     const e = extLength(p, r, q);
-    return s + (e ? e + p.wallT * 1.5 : 0);
+    return s + (e ? e + cornerExtra(r, q, p.wallT) : 0);
   }, 0) / 100;
   const Awall = Math.max(0, L * h - Awin - Adoor);
   const parts = {
@@ -63,18 +64,20 @@ const adjacent = () => false;
 // Radiator joylari: avval tashqi deraza tagi, keyin tashqi devor, oxirida ichki devor
 function radiatorSpots(p, r) {
   const items = p.items.filter((i) => i.x > r.x - 40 && i.x < r.x + r.w + 40 && i.y > r.y - 40 && i.y < r.y + r.d + 40);
-  const rects = p.openings.map((o) => openingRect(p, o)).filter(Boolean);
-  const blocked = (x, y, half) => rects.some((q) => x > q.x - half - 15 && x < q.x + q.w + half + 15 && y > q.y - 60 && y < q.y + q.d + 60)
+  const quads = p.openings.map((o) => openingRect(p, o)).filter(Boolean), rects = quads.filter((q) => !q.f), slant = quads.filter((q) => q.f);
+  const blocked = (x, y, half) => slant.some((q) => inOpening(q, x, y, half + 15, 60)) || rects.some((q) => x > q.x - half - 15 && x < q.x + q.w + half + 15 && y > q.y - 60 && y < q.y + q.d + 60)
     || rects.some((q) => y > q.y - half - 15 && y < q.y + q.d + half + 15 && x > q.x - 60 && x < q.x + q.w + 60)
     || items.some((i) => Math.hypot(i.x - x, i.y - y) < half + 45);
   const out = [];
   for (const o of p.openings) {
     if (o.room === r.id && o.kind === "window") out.push({ side: o.side, off: o.off, rank: isExterior(p, r, o.side, o.off) ? 0 : 3 });
   }
-  for (const side of SIDES) {
-    const s = sideInfo(r, side);
-    for (let off = 60; off <= s.len - 60; off += 30) {
-      const [x, y] = s.at(off);
+  for (const side of sidesOf(r)) {
+    const len = sideInfo(r, side).len;
+    // Ko'pburchakda kalta devorlar ham bor: 80 sm dan boshlab o'rtasiga qo'yiladi
+    const from = r.pts && len >= 80 && len < 120 ? len / 2 : 60;
+    for (let off = from; off <= Math.max(len - 60, from === 60 ? 0 : from); off += 30) {
+      const s = sideInfo(r, side, off), [x, y] = s.at(off);
       const [ix, iy] = [x - s.nx * 8, y - s.ny * 8];
       if (blocked(ix, iy, 40)) continue;
       out.push({ side, off, rank: isExterior(p, r, side, off) ? 1 : 2 });
@@ -135,6 +138,7 @@ export function computeHeating(p) {
       for (const s of spots) {
         if (entries.length >= units) break;
         if (entries.some((c) => c.side === s.side && Math.abs(c.off - s.off) < 170)) continue;
+        if (r.pts && entries.some((c) => { const a = sideInfo(r, c.side).at(c.off), b = sideInfo(r, s.side).at(s.off); return Math.hypot(a[0] - b[0], a[1] - b[1]) < 130; })) continue;
         entries.push({ side: s.side, off: s.off });
       }
       if (!entries.length) warnings.push(`${r.name}: radiator uchun bo'sh devor topilmadi.`);
@@ -145,13 +149,13 @@ export function computeHeating(p) {
     let power = uf ? uf.power : 0;
     const labels = [];
     entries.forEach((e, idx) => {
-      const s = sideInfo(r, e.side);
+      const s = sideInfo(r, e.side, e.off);
       const [x, y] = s.at(e.off);
       const z = sizeRad(e, p, per, dTm);
       power += z.power; labels.push(z.label);
       rads.push({
         ...z, no: rads.length + 1, id: e.id || `auto:${r.id}:${idx}`, manual: !!e.id, idx, room: r, floor: f, side: e.side, off: e.off,
-        x: x - s.nx * 9, y: y - s.ny * 9, load: z.power, horiz: e.side === "n" || e.side === "s",
+        x: x - s.nx * 9, y: y - s.ny * 9, load: z.power, horiz: r.pts ? Math.abs(s.ny) > 0.7 : e.side === "n" || e.side === "s", ang: r.pts ? (Math.atan2(s.ty, s.tx) * 180) / Math.PI : undefined,
       });
     });
     if (g.length < 2 && (entries.length || uf) && power < l.Q * 0.95) warnings.push(`${r.name}: ${uf ? "iliq pol va radiatorlar" : "radiatorlar"} ${Math.round(l.Q - power)} W kam beradi.`);
@@ -215,7 +219,7 @@ export function computeHeating(p) {
     warnings.push(`${f + 1}-qavatda kollektor avtomatik joylandi. "Kollektor" asbobi bilan o'zingiz qo'yishingiz mumkin.`);
   }
   const nearest = (f, x, y) => mans.filter((m) => m.floor === f).sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0];
-  const cache = new Map(), gridOf = (f) => { if (!cache.has(f)) cache.set(f, Object.assign(buildGrid(fv(p, f), { beam: 2 }), { turn: TURN })); return cache.get(f); };
+  const cache = new Map(), gridOf = (f) => { if (!cache.has(f)) cache.set(f, Object.assign(buildGrid(fv(p, f), { beam: 2, outside: 25 }), { turn: TURN })); return cache.get(f); };
   const star = (m, t, kind) => {
     const r = routeTree(gridOf(m.floor), m, [t]);
     const len = r.length;
@@ -246,7 +250,8 @@ export function computeHeating(p) {
     ...(collector ? [] : rads.map((r) => ({ x: r.x, y: r.y, floor: r.floor, load: r.power + ENC }))),
     ...out.manifolds.map((m) => ({ x: m.x, y: m.y, floor: m.floor, load: m.load + 2 * ENC })),
   ];
-  const net = multiFloor(p, boiler, mainTargets, { turn: TURN, farFirst: true, open: 4 });
+  // Tashqarisi qimmat: quvur xonalar orasidagi ochiq havodan o'tsa muzlaydi
+  const net = multiFloor(p, boiler, mainTargets, { turn: TURN, farFirst: true, open: 4, outside: 25 });
   // Issiq suv cherdakdan tushsa, u yerda devor yo'q: issiq liniya alohida, to'g'riroq yo'l bilan tortiladi.
   // Cherdak faqat uy ustida, tashqarisi qimmat; eshik va devorlar to'siq emas
   const supTargets = grav ? mainTargets.map((t) => ({ ...t })) : null;
@@ -410,8 +415,8 @@ export function heatingBom(p, h) {
     if (m.ufhPorts) rows.push({ g: G, k: "mix", name: "Iliq pol aralashtirish uzeli, nasosi bilan", spec: p.ufhRegime || "45/35", unit: "dona", qty: 1 });
   }
   if (h.ufh?.length) {
-    const area = h.ufh.reduce((a, u) => a + u.room.w * u.room.d / 1e4, 0);
-    const per = h.ufh.reduce((a, u) => a + 2 * (u.room.w + u.room.d) / 100, 0);
+    const area = h.ufh.reduce((a, u) => a + roomArea(u.room) / 1e4, 0);
+    const per = h.ufh.reduce((a, u) => a + roomPer(u.room) / 100, 0);
     const G2 = "Iliq pol";
     rows.push({ g: G2, k: "pex16", name: "PEX quvur, kislorod to'sig'i bilan", spec: "16×2", unit: "m", qty: Math.ceil(h.ufhPipe * 1.05) });
     rows.push({ g: G2, k: "eps", name: "Issiqlik izolyatsiyasi plitasi", spec: "30 mm", unit: "m²", qty: Math.ceil(area * 1.05) });

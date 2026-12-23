@@ -2,8 +2,9 @@ import { BATH_TYPES, ITEM_KINDS, LIGHT_TYPES, ROOM_TYPES, TANK_PLACES, TANK_VOLU
 import { PANEL_HEIGHTS, PANEL_TYPES, RAD_KINDS } from "./radiators.js";
 import { COVERS, STEPS } from "./ufh.js";
 import { CABLE_SPECS, METALS, SECTIONS, busCount, lightOf, watts } from "./electric.js";
-import { Editor } from "./editor.js";
-import { beamCols, fitBeams, floorList, floorOf, fv, overlaps, sharedSpan } from "./geometry.js";
+import { Editor, ONE_ONLY } from "./editor.js";
+import { beamCols, fitBeams, floorList, floorOf, fitOpenings, fv, inOpening, inRoom, openingRect, overlaps, sharedSpan, sideInfo, sidesOf } from "./geometry.js";
+import { SHAPES, applyShape, badShape, mirrorRoom, pins, repin, resizeRoom, roomArea, rotateRoom, sagitta, setSagitta, sideKeys, sideOf } from "./shape.js";
 import { computeHeating, heatingBom, schemeParts } from "./heating.js";
 import { computeElectric, electricBom } from "./electric.js";
 import { computePlumbing, plumbingBom, pumped } from "./plumbing.js";
@@ -12,10 +13,10 @@ import { EXTRA_GROUP, HEAT_PREFIX, priceOf, renderReport } from "./report.js";
 const $ = (id) => document.getElementById(id);
 const KEY = "santex-loyiha";
 const TOOLS = {
-  plan: [["select", "Tanlash"], ["room", "Xona chizish"], ["door", "Ichki eshik"], ["entry", "Kirish eshigi"], ["window", "Deraza"], ["beam", "Rigel (ochiq o'tish)"], ["stairs", "Zina"], ["riser", "Stoyak"]],
-  heat: [["select", "Tanlash"], ["boiler", "Qozon"], ["rad", "Radiator qo'shish"], ["manifold", "Kollektor"]],
-  elec: [["select", "Tanlash"], ["panel", "Shchit"], ["jbox", "Korobka"], ["light", "Chiroq"], ["switch", "Viklyuchatel"], ["socket", "Rozetka"], ["power", "Quvvatli rozetka"]],
-  plumb: [["select", "Tanlash"], ["waterin", "Suv kirishi"], ["tank", "Suv bochkasi"],["sewerout", "Kanalizatsiya chiqishi"], ["sink", "Rakovina"], ["toilet", "Unitaz"], ["squat", "Chashagen"], ["wudu", "Tahorat joyi"], ["bathtub", "Vanna"], ["shower", "Dush"], ["washer", "Kir mashinasi"], ["heater", "Suv isitkich"]],
+  plan: [["select", "Tanlash"], ["hand", "Qo'l (surish)"], ["room", "Xona chizish"], ["poly", "Ko'pburchak chizish"], ["door", "Ichki eshik"], ["entry", "Kirish eshigi"], ["window", "Deraza"], ["beam", "Rigel (ochiq o'tish)"], ["stairs", "Zina"], ["riser", "Stoyak"]],
+  heat: [["select", "Tanlash"], ["hand", "Qo'l (surish)"], ["boiler", "Qozon"], ["rad", "Radiator qo'shish"], ["manifold", "Kollektor"]],
+  elec: [["select", "Tanlash"], ["hand", "Qo'l (surish)"], ["panel", "Shchit"], ["jbox", "Korobka"], ["light", "Chiroq"], ["switch", "Viklyuchatel"], ["socket", "Rozetka"], ["power", "Quvvatli rozetka"]],
+  plumb: [["select", "Tanlash"], ["hand", "Qo'l (surish)"], ["waterin", "Suv kirishi"], ["tank", "Suv bochkasi"],["sewerout", "Kanalizatsiya chiqishi"], ["sink", "Rakovina"], ["toilet", "Unitaz"], ["squat", "Chashagen"], ["wudu", "Tahorat joyi"], ["bathtub", "Vanna"], ["shower", "Dush"], ["washer", "Kir mashinasi"], ["heater", "Suv isitkich"]],
 };
 
 const ctx = {
@@ -61,7 +62,7 @@ const ctx = {
   changed() {
     if (this.pending) { this.undo.push(this.pending); this.undo.length > 60 && this.undo.shift(); this.redo = []; this.pending = null; }
     this.msg = "";
-    fitBeams(this.p);
+    fitOpenings(this.p); fitBeams(this.p);
     recompute(); save();
   },
 };
@@ -110,7 +111,7 @@ function copyFloor() {
   const map = new Map();
   for (const r of fv(p, floor - 1).rooms) {
     if (!ROOM_TYPES[r.type].heated) continue;
-    const c = { ...r, id: uid(), floor };
+    const c = { ...r, id: uid(), floor }; if (r.pts) c.pts = r.pts.map((q) => [...q]);
     map.set(r.id, c.id); p.rooms.push(c);
   }
   for (const o of p.openings.filter((q) => map.has(q.room))) {
@@ -121,7 +122,7 @@ function copyFloor() {
 }
 
 function setTab(t) {
-  ctx.tab = t; ctx.tool = "select"; ctx.sel = null;
+  editor.draft = null; ctx.tab = t; ctx.tool = "select"; ctx.sel = null;
   document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.t === t));
   const plan2d = TOOLS[t];
   $("planWrap").hidden = !plan2d;
@@ -137,6 +138,7 @@ function setTab(t) {
 function renderTools() {
   const list = TOOLS[ctx.tab] || [];
   $("tools").hidden = !list.length;
+  $("plan").classList.toggle("hand", ctx.tool === "hand");
   $("tools").innerHTML = list.map(([k, n]) => {
     const c = ITEM_KINDS[k]?.color;
     return `<button data-k="${k}" aria-pressed="${ctx.tool === k}">${c ? `<i style="background:${c}"></i>` : ""}${n}</button>`;
@@ -182,10 +184,15 @@ function selectionHtml() {
     return `<h2>Xona</h2>` + field("rName", "Nomi", `<input id="rName" value="${r.name.replace(/"/g, "&quot;")}">`) +
       field("rType", "Turi", sel("rType", Object.entries(ROOM_TYPES).map(([k, v]) => [k, v.name]), r.type)) +
       `<div class="row">` + field("rW", "Eni, sm", numI("rW", r.w, 100, 3000)) + field("rD", "Bo'yi, sm", numI("rD", r.d, 100, 3000)) + `</div>` +
+      field("rShape", "Shakli", sel("rShape", [...Object.entries(SHAPES), ...(r.pts && !SHAPES[r.shape] ? [["free", "Erkin shakl"]] : [])], r.pts ? r.shape || "free" : "rect")) +
+      (r.pts ? `<div class="row"><button class="plain" id="rRot">90° burish</button><button class="plain" id="rMir">Ko'zgu aksi</button></div>` +
+        `<table class="mini"><tr><th>Devor</th><th>Uzunligi, sm</th><th>Yoy, sm</th></tr>${sideKeys(r).map((k) => `<tr><td>${+k + 1}</td><td>${Math.round(sideOf(r, k).len)}</td><td><input type="number" class="sag" data-sag="${k}" step="10" value="${sagitta(r, +k)}" aria-label="${+k + 1}-devor yoyi"></td></tr>`).join("")}</table>` +
+        `<p class="hint">Maydoni ${fmt(roomArea(r) / 1e4, 1)} m². Doira tutqich burchakni suradi, romb tutqich yangi burchak qo'shadi, burchakni ikki marta bossangiz o'chadi. Yoy: 0 to'g'ri devor, musbat son tashqariga, manfiy son ichkariga egadi.</p>`
+        : `<p class="hint">Boshqa shakl uchun "Shakli" ni tanlang yoki "Ko'pburchak chizish" asbobi bilan burchaklarini o'zingiz bosib chizing.</p>`) +
       (ROOM_TYPES[r.type].heated ? `<label class="chk"><input type="checkbox" id="rUfh" ${r.ufh ? "checked" : ""}> Iliq pol</label>` +
         (r.ufh ? `<div class="row">` + field("rUfhStep", "Qadam, sm", sel("rUfhStep", [["", "Loyiha"], ...STEPS.map((s) => [String(s), String(s)])], String(r.ufhStep || ""))) +
           field("rUfhCover", "Qoplama", sel("rUfhCover", [["", "Loyiha"], ...Object.entries(COVERS).map(([k, v]) => [k, v.name])], r.ufhCover || "")) + `</div>` : "") : "") +
-      `<button class="del" id="del">Xonani o'chirish</button>`;
+      `<button class="plain" id="dup">Nusxa olish (Ctrl+D)</button><button class="del" id="del">Xonani o'chirish</button>`;
   }
   if (s.type === "open") {
     const o = p.openings.find((x) => x.id === s.id); if (!o) return "";
@@ -195,12 +202,12 @@ function selectionHtml() {
         `<div class="row">` + field("oW", "Ochiq joy eni, sm", numI("oW", o.w, 60, max)) + field("oBh", "To'sin balandligi, sm", numI("oBh", o.bh ?? 40, 10, 100, 5)) + `</div>` +
         field("oCols", "Ustunlar soni (bo'sh: avtomatik)", `<input type="number" id="oCols" min="0" max="10" step="1" value="${o.cols ?? ""}" placeholder="${beamCols(o)}">`) +
         `<p class="hint">Poldan to'singacha ${o.h} sm. Ustun avtomatik har 6 m oraliqqa qo'yiladi, bu taxminiy: to'sin va ustun kesimini konstruktor hisoblashi kerak. Ochiq xonalar bitta havo hajmi sifatida isitiladi.</p>` +
-        `<button class="del" id="del">Rigelni o'chirish, devorni qaytarish</button>`;
+        `<button class="plain" id="dup">Nusxa olish (Ctrl+D)</button><button class="del" id="del">Rigelni o'chirish, devorni qaytarish</button>`;
     }
     const n = { door: "Ichki eshik", entry: "Kirish eshigi", window: "Deraza" }[o.kind];
     return `<h2>${n}</h2><div class="row">` + field("oW", "Eni, sm", numI("oW", o.w, 50, 400)) + field("oH", "Balandligi, sm", numI("oH", o.h, 50, 300)) + `</div>` +
       (o.kind === "window" ? field("oS", "Tokcha, sm", numI("oS", o.sill, 0, 200)) : "") +
-      `<button class="del" id="del">O'chirish</button>`;
+      `<button class="plain" id="dup">Nusxa olish (Ctrl+D)</button><button class="del" id="del">O'chirish</button>`;
   }
   if (s.type === "rad") {
     const e = (p.radiators || []).find((x) => x.id === s.id), rr = ctx.res.heat.rads.find((x) => x.id === s.id);
@@ -213,7 +220,7 @@ function selectionHtml() {
     else h += `<div class="row">` + field("rPtype", "Panel turi", sel("rPtype", [["", "Loyiha"], ...PANEL_TYPES.map((t) => [String(t), String(t)])], String(e.ptype || ""))) +
       field("rPh", "Balandligi, mm", sel("rPh", [["", "Loyiha"], ...PANEL_HEIGHTS.map((t) => [String(t), String(t)])], String(e.ph || ""))) + `</div>` +
       field("rSize", "Uzunligi, sm (bo'sh: avtomatik)", `<input type="number" id="rSize" min="40" max="300" step="10" value="${e.size || ""}" placeholder="${rr.len}">`);
-    return h + `<p class="hint">Radiatorni sichqoncha bilan xona devori bo'ylab suring.</p><button class="plain" id="radReset">Bu xonani avtomatik joylashga qaytarish</button><button class="del" id="del">Radiatorni o'chirish</button>`;
+    return h + `<p class="hint">Radiatorni sichqoncha bilan xona devori bo'ylab suring.</p><button class="plain" id="radReset">Bu xonani avtomatik joylashga qaytarish</button><button class="plain" id="dup">Nusxa olish (Ctrl+D)</button><button class="del" id="del">Radiatorni o'chirish</button>`;
   }
   if (s.type === "item") {
     const i = p.items.find((x) => x.id === s.id); if (!i) return "";
@@ -257,7 +264,7 @@ function selectionHtml() {
     }
     if (i.kind === "socket" || i.kind === "power") h += field("iW", "Hisobiy quvvat, W", `<input type="number" id="iW" min="1" max="10000" step="50" value="${i.watts ?? ""}" placeholder="${watts(i)}">`);
     if (ITEM_KINDS[i.kind].group === "elec") h += field("iH", "Poldan balandligi, sm", `<input type="number" id="iH" min="0" max="${p.h}" step="5" value="${i.h ?? ""}" placeholder="${mountH(i, p)}">`);
-    return h + `${rot}<button class="del" id="del">O'chirish</button>`;
+    return h + `${rot}<button class="plain" id="dup">Nusxa olish (Ctrl+D)</button><button class="del" id="del">O'chirish</button>`;
   }
   return "";
 }
@@ -387,7 +394,7 @@ function heatVariants(p, res) {
   if (varCache.key === key) return varCache.list;
   const info = (vName, q, h, current) => ({
     name: vName, current, rows: heatRows(q, h), kw: h.boilerKw, rads: h.rads.length, secs: h.secs,
-    ufhArea: (h.ufh || []).reduce((a, u) => a + (u.room.w * u.room.d) / 1e4, 0), pipe: (h.pipeTotal || 0) + (h.ufhPipe || 0) + Object.values(h.starLens || {}).reduce((a, b) => a + b, 0),
+    ufhArea: (h.ufh || []).reduce((a, u) => a + roomArea(u.room) / 1e4, 0), pipe: (h.pipeTotal || 0) + (h.ufhPipe || 0) + Object.values(h.starLens || {}).reduce((a, b) => a + b, 0),
     short: h.rooms.filter((x) => x.short).map((x) => x.r.name),
   });
   const make = (vName, ufh, noRads) => {
@@ -467,7 +474,8 @@ async function show3D(frame) {
 $("tabs").addEventListener("click", (e) => { if (e.target.dataset.t) setTab(e.target.dataset.t); });
 $("tools").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
-  ctx.tool = b.dataset.k; renderTools();
+  editor.draft = null; ctx.tool = b.dataset.k; renderTools(); editor.draw();
+  if (ctx.tool === "poly") ctx.notice("Burchaklarni ketma-ket bosing. Birinchi nuqtani bossangiz yoki Enter bosilsa xona yopiladi. Backspace oxirgi nuqtani, Esc hammasini bekor qiladi.");
 });
 $("side").addEventListener("change", (e) => {
   const { p, sel: s } = ctx, id = e.target.id, v = e.target.value, n = +v;
@@ -486,9 +494,18 @@ $("side").addEventListener("change", (e) => {
   const rd = s?.type === "rad" && (p.radiators || []).find((x) => x.id === s.id);
   const opt = (x) => (x === "" ? undefined : +x);
   const r = s?.type === "room" && p.rooms.find((x) => x.id === s.id);
+  if (r && (e.target.dataset.sag || id === "rShape")) {
+    // Shakl almashganda eshik, deraza va radiatorlar eng yaqin devorga o'tadi
+    const old = { ...r }, keep = pins(p, r, sideInfo);
+    if (id === "rShape") { if (v === "free") return ctx.discardCommit(); applyShape(r, v); repin(r, keep, sideInfo, sidesOf); }
+    else { setSagitta(r, +e.target.dataset.sag, n || 0); repin(r, keep, sideInfo, sidesOf, true); }
+    const err = r.pts && badShape(r);
+    if (err) { ctx.p = JSON.parse(ctx.pending); ctx.discardCommit(); recompute(); return ctx.notice(err); }
+    return ctx.changed();
+  }
   const o = s?.type === "open" && p.openings.find((x) => x.id === s.id);
   const set = {
-    rName: () => (r.name = v), rW: () => (r.w = n), rD: () => (r.d = n),
+    rName: () => (r.name = v), rW: () => resizeRoom(r, Math.max(100, n || 100), r.d), rD: () => resizeRoom(r, r.w, Math.max(100, n || 100)),
     rType: () => { r.type = v; r.name = ROOM_TYPES[v].name; },
     oFull: () => (o.full = e.target.checked), oBh: () => (o.bh = Math.max(10, Math.min(100, n || 40))), oCols: () => (o.cols = v === "" ? undefined : Math.max(0, Math.min(10, Math.round(n)))),
     oW: () => { o.w = o.kind === "beam" ? Math.max(60, n || 60) : n; if (o.kind === "beam") o.full = false; }, oH: () => (o.h = n), oS: () => (o.sill = n),
@@ -514,6 +531,7 @@ $("side").addEventListener("change", (e) => {
 });
 $("side").addEventListener("click", (e) => {
   if (e.target.id === "del") removeSel();
+  if (e.target.id === "dup") copySel();
   if (e.target.id === "copyFloor") copyFloor();
   if (e.target.dataset.wc) { ctx.commit(); ctx.p.wallColor = e.target.dataset.wc; ctx.changed(); }
   if (e.target.id === "radReset") {
@@ -525,6 +543,13 @@ $("side").addEventListener("click", (e) => {
     ctx.p.radiators = ctx.p.radiators.filter((x) => x.room !== rd.room);
     ctx.sel = null; ctx.changed();
   }
+  if (e.target.id === "rRot" || e.target.id === "rMir") {
+    const r = ctx.p.rooms.find((x) => x.id === ctx.sel?.id);
+    if (!r?.pts) return;
+    ctx.commit();
+    if (e.target.id === "rRot") rotateRoom(r); else mirrorRoom(ctx.p, r);
+    ctx.changed();
+  }
   if (e.target.id === "rot") {
     const i = ctx.p.items.find((x) => x.id === ctx.sel.id);
     ctx.commit(); i.rot = !i.rot; ctx.changed();
@@ -532,6 +557,62 @@ $("side").addEventListener("click", (e) => {
 });
 $("floors").addEventListener("click", (e) => { if (e.target.dataset.f) setFloor(+e.target.dataset.f); });
 $("o-floor").addEventListener("change", () => show3D());
+// Tanlangan obyektdan nusxa: xona ichidagi jihozlari, eshik va derazalari bilan ko'chiriladi
+function copySel() {
+  const { p, sel: s } = ctx; if (!s) return;
+  const done = (type, id) => { ctx.sel = { type, id }; ctx.changed(); };
+  if (s.type === "room") {
+    const r = p.rooms.find((x) => x.id === s.id); if (!r) return;
+    const t = p.wallT, v = fv(p, floorOf(r)), right = Math.max(...v.rooms.map((q) => q.x + q.w)) + t;
+    // Yonidagi birinchi bo'sh joy, bo'lmasa uyning o'ng tomoni
+    const spot = [[r.x + r.w + t, r.y], [r.x - r.w - t, r.y], [r.x, r.y + r.d + t], [r.x, r.y - r.d - t]]
+      .find(([x, y]) => !v.rooms.some((q) => x < q.x + q.w && q.x < x + r.w && y < q.y + q.d && q.y < y + r.d)) || [right, r.y];
+    ctx.commit();
+    const c = { ...JSON.parse(JSON.stringify(r)), id: uid(), x: spot[0], y: spot[1] };
+    const same = p.rooms.filter((q) => q.name.replace(/ \d+$/, "") === r.name.replace(/ \d+$/, "")).length;
+    c.name = `${r.name.replace(/ \d+$/, "")} ${same + 1}`;
+    p.rooms.push(c);
+    p.openings.push(...p.openings.filter((o) => o.room === r.id && o.kind !== "beam").map((o) => ({ ...o, id: uid(), room: c.id })));
+    p.radiators = [...(p.radiators || []), ...(p.radiators || []).filter((o) => o.room === r.id).map((o) => ({ ...o, id: uid(), room: c.id }))];
+    const ids = new Map(), inside = p.items.filter((i) => floorOf(i) === floorOf(r) && !ONE_ONLY.has(i.kind) && i.kind !== "stairs" && i.kind !== "riser" && inRoom(r, i.x, i.y));
+    inside.forEach((i) => ids.set(i.id, uid()));
+    p.items.push(...inside.map((i) => { const q = { ...i, id: ids.get(i.id), x: i.x + c.x - r.x, y: i.y + c.y - r.y }; if (q.sw) { if (ids.has(q.sw)) q.sw = ids.get(q.sw); else delete q.sw; } return q; }));
+    return done("room", c.id);
+  }
+  if (s.type === "item") {
+    const i = p.items.find((x) => x.id === s.id); if (!i) return;
+    if (ONE_ONLY.has(i.kind)) return ctx.notice(`${ITEM_KINDS[i.kind].name} loyihada bitta bo'ladi, nusxa olinmaydi.`);
+    const k = kindOf(i), r = fv(p, floorOf(i)).rooms.find((q) => inRoom(q, i.x, i.y)), g = Math.max(k.w, k.d) + 10;
+    const spot = [[g, 0], [-g, 0], [0, g], [0, -g]].map(([a, b]) => [i.x + a, i.y + b])
+      .find(([x, y]) => (!r || inRoom(r, x, y)) && !p.items.some((q) => floorOf(q) === floorOf(i) && Math.hypot(q.x - x, q.y - y) < 15)) || [i.x + 20, i.y + 20];
+    ctx.commit();
+    const c = { ...i, id: uid(), x: spot[0], y: spot[1] };
+    p.items.push(c); return done("item", c.id);
+  }
+  // Eshik, deraza va radiator: shu xona devoridagi eng yaqin bo'sh joyga
+  const list = s.type === "open" ? p.openings : p.radiators || [], o = list.find((x) => x.id === s.id), r = o && p.rooms.find((x) => x.id === o.room);
+  if (!r) return;
+  if (o.kind === "beam") return ctx.notice("Rigeldan nusxa olinmaydi: boshqa devorni \"Rigel\" asbobi bilan oching.");
+  const width = (x) => (s.type === "open" ? x.w : ctx.res.heat.rads.find((q) => q.id === x.id)?.w || 80), w = width(o), v = fv(p, floorOf(r));
+  // Qo'shni xonaga yozilgan ochilmalar ham joyni band qiladi
+  const busy = (side, off) => {
+    if (list.some((x) => x.room === r.id && x.side === side && Math.abs(x.off - off) < (w + width(x)) / 2 + 10)) return true;
+    const inf = sideInfo(r, side, off), t = p.wallT / 2, [x, y] = inf.at(off);
+    return v.openings.some((q) => { const z = openingRect(v, q); return z && inOpening(z, x + inf.nx * t, y + inf.ny * t, w / 2 + 5, 1); });
+  };
+  let best = null;
+  for (const side of sidesOf(r)) {
+    const len = sideInfo(r, side).len;
+    for (let off = w / 2 + 5; off <= len - w / 2 - 5; off += 5) {
+      const d = side === o.side ? Math.abs(off - o.off) : 1e4 + off;
+      if ((!best || d < best.d) && !busy(side, off)) best = { side, off, d };
+    }
+  }
+  if (!best) return ctx.notice("Xona devorlarida nusxa uchun bo'sh joy yo'q.");
+  ctx.commit();
+  const c = { ...o, id: uid(), side: best.side, off: best.off };
+  list.push(c); done(s.type, c.id);
+}
 function removeSel() {
   const { p, sel: s } = ctx; if (!s) return;
   ctx.commit();
@@ -555,6 +636,12 @@ $("redo").onclick = () => history(ctx.redo, ctx.undo);
 addEventListener("keydown", (e) => {
   if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? history(ctx.redo, ctx.undo) : history(ctx.undo, ctx.redo); }
+  if (editor.draft && ctx.tool === "poly") {
+    if (e.key === "Enter") return editor.finishDraft();
+    if (e.key === "Backspace") { e.preventDefault(); return editor.undoPoint(); }
+    if (e.key === "Escape") return editor.cancelDraft();
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && ctx.sel) { e.preventDefault(); return copySel(); }
   if (e.key === "Delete") removeSel();
   if (e.key === "Escape") { ctx.tool = "select"; renderTools(); }
 });

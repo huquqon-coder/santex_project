@@ -2,6 +2,7 @@
 // PDF da uy rejasi o'lchamlari bilan, uyning va xonalarning 3D ko'rinishlari ham bo'ladi.
 import { ROOM_TYPES, WALL_MATERIALS } from "./model.js";
 import { bounds, columnRects, floorList, fv, openingRect } from "./geometry.js";
+import { labelPoint, outline, roomArea, sideKeys, sideOf } from "./shape.js";
 import { VAR_ROWS, systemSummary, variantSummary } from "./report.js";
 
 export const BRAND = { name: "Projecty", tagline: "Uy loyihasi va muhandislik tizimlari", site: "santex-project.netlify.app", color: "9C5219", dark: "172126" };
@@ -216,12 +217,27 @@ function drawPlan(ops, p, f, bx, by, bw, bh, { dark, muted }) {
       : `BT ${c} rg /${font} ${size} Tf ${f2(px - w / 2)} ${f2(py - size / 3)} Td ${pdfStr(s0)} Tj ET`);
   };
   // Devorlar kulrang, xonalar oq (isitilmaydigan xona och kulrang)
-  for (const r of v.rooms) fill(r.x - t, r.y - t, r.w + 2 * t, r.d + 2 * t, "0.45 0.50 0.53");
-  for (const r of v.rooms) fill(r.x, r.y, r.w, r.d, ROOM_TYPES[r.type].heated ? "1 1 1" : "0.90 0.91 0.91");
+  const path = (pts) => pts.map(([x, y], i) => `${f2(X(x))} ${f2(Y(y))} ${i ? "l" : "m"}`).join(" ") + " h";
+  for (const r of v.rooms) if (r.pts) ops.push(`0.45 0.50 0.53 rg 0.45 0.50 0.53 RG 3 M ${f2(2 * t * s)} w ${path(outline(r).poly)} B`); else fill(r.x - t, r.y - t, r.w + 2 * t, r.d + 2 * t, "0.45 0.50 0.53");
+  for (const r of v.rooms) if (r.pts) ops.push(`${ROOM_TYPES[r.type].heated ? "1 1 1" : "0.90 0.91 0.91"} rg ${path(outline(r).poly)} f`); else fill(r.x, r.y, r.w, r.d, ROOM_TYPES[r.type].heated ? "1 1 1" : "0.90 0.91 0.91");
   // Eshik va derazalar
   for (const o of v.openings) {
     const z = openingRect(v, o), r = v.rooms.find((q) => q.id === o.room);
     if (!z || !r) continue;
+    if (z.f) {
+      // Qiya va yoy devor: u devor bo'ylab, w xona ichiga
+      const F = z.f, h = F.len / 2, k = F.t / 2, at = (q) => (u, w) => [q.cx + q.tx * u - q.nx * w, q.cy + q.ty * u - q.ny * w], g = at(F), quad = (q, a, b) => [at(q)(-a, -b), at(q)(a, -b), at(q)(a, b), at(q)(-a, b)];
+      ops.push(`${o.kind === "window" ? "0.66 0.84 0.92" : o.kind === "entry" ? "0.96 0.90 0.85" : "1 1 1"} rg ${path(quad(F, h, k))} f`);
+      if (o.kind === "window") stroke([g(-h, 0), g(h, 0)], dark, 0.5);
+      else if (o.kind === "beam") {
+        ops.push("[3 2] 0 d"); stroke([g(-h, -k), g(h, -k)], dark, 0.5); stroke([g(-h, k), g(h, k)], dark, 0.5); ops.push("[] 0 d");
+        for (const c of columnRects(v, o)) ops.push(`${dark} rg ${path(quad(c.f, c.f.len / 2, k))} f`);
+      } else {
+        stroke([g(-h, k), g(-h, k + 2 * h)], dark, 0.8);
+        stroke(Array.from({ length: 13 }, (_, i) => { const a = (Math.PI / 2) * (i / 12); return g(-h + 2 * h * Math.sin(a), k + 2 * h * Math.cos(a)); }), muted, 0.4);
+      }
+      continue;
+    }
     if (o.kind === "window") {
       fill(z.x, z.y, z.w, z.d, "0.66 0.84 0.92");
       stroke(z.axis === "h" ? [[z.x, z.y + z.d / 2], [z.x + z.w, z.y + z.d / 2]] : [[z.x + z.w / 2, z.y], [z.x + z.w / 2, z.y + z.d]], dark, 0.5);
@@ -252,9 +268,17 @@ function drawPlan(ops, p, f, bx, by, bw, bh, { dark, muted }) {
   const dimV = (y0, y1, x, label, c = dark) => { stroke([[x, y0], [x, y1]], c, 0.4); tick(x, y0); tick(x, y1); txt(label, x - 6 / s, (y0 + y1) / 2, 6.5, "F1", c, true); };
   // Xona nomi, maydoni va ichki o'lchamlari
   for (const r of v.rooms) {
-    const cx = r.x + r.w / 2, cy = r.y + r.d / 2;
+    const [cx, cy] = labelPoint(r);
     txt(r.name, cx, cy - 6 / s, 8, "F2");
-    txt(`${fmtArea((r.w * r.d) / 1e4)} m²`, cx, cy + 6 / s, 7, "F1", muted);
+    txt(`${fmtArea(roomArea(r) / 1e4)} m²`, cx, cy + 6 / s, 7, "F1", muted);
+    if (r.pts) {
+      // Har devor uzunligi ichki tomonida
+      for (const k of sideKeys(r)) {
+        const w = sideOf(r, k), [x, y] = w.at(w.len / 2);
+        if (w.len * s > 24) txt(String(Math.round(w.len)), x - (w.nx * 8) / s, y - (w.ny * 8) / s, 6, "F1", muted, Math.abs(w.nx) > 0.8);
+      }
+      continue;
+    }
     if (r.w * s > 70 && r.d * s > 50) dimH(r.x, r.x + r.w, r.y + 18 / s, String(r.w), muted);
     if (r.d * s > 70 && r.w * s > 50) dimV(r.y, r.y + r.d, r.x + 18 / s, String(r.d), muted);
   }
@@ -386,7 +410,7 @@ export function exportPdf(rows, price, meta) {
   }
   for (const r of shots?.rooms || []) {
     const name = `${r.name}${(meta.project?.floors || 1) > 1 ? `, ${r.floor + 1}-qavat` : ""}`;
-    grid4(r.imgs, `Xona: ${name}`, `${r.w} × ${r.d} sm, ${fmtArea(r.w * r.d / 1e4)} m²`);
+    grid4(r.imgs, `Xona: ${name}`, `${r.w} × ${r.d} sm${r.free ? " (eng katta o'lchamlari)" : ""}, ${fmtArea((r.area ?? r.w * r.d) / 1e4)} m²`);
   }
   const header = (firstPage) => {
     newPage();

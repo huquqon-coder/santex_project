@@ -1,7 +1,7 @@
 // Elektr tarmog'i: guruhlar, avtomat va kabel tanlash, korobkali yoki shleyf montaj.
 // Korobkali usulda har bir xona alohida guruh: shchitdan xona korobkasiga bitta kabel, korobkadan har bir nuqtaga alohida kabel.
 import { LIGHT_TYPES, ROOM_TYPES } from "./model.js";
-import { floorList, floorOf, fv, onBeam, roomAt } from "./geometry.js";
+import { floorList, floorOf, fv, inRoom, onBeam, roomAt, wallNear } from "./geometry.js";
 import { buildGrid, multiFloor, routeTree } from "./route.js";
 
 const WATT = { socket: 200, power: 2000, switch: 0 };
@@ -49,6 +49,7 @@ function buildGroups(v, f, many) {
 // Korobka joyi: nuqtalar markaziga eng yaqin devor bo'yida, shift ostida
 function autoBoxSpot(v, r, pts) {
   const cx = pts.reduce((a, q) => a + q.x, 0) / pts.length, cy = pts.reduce((a, q) => a + q.y, 0) / pts.length;
+  if (r.pts) { const w = wallNear(v, r, cx, cy); return { x: w.x + w.ix * 15, y: w.y + w.iz * 15 }; }
   const opts = [[cx, r.y + 15, cy - r.y, "n", cx - r.x], [cx, r.y + r.d - 15, r.y + r.d - cy, "s", cx - r.x], [r.x + 15, cy, cx - r.x, "w", cy - r.y], [r.x + r.w - 15, cy, r.x + r.w - cx, "e", cy - r.y]]
     .sort((a, b) => a[2] - b[2]);
   // Rigel ochgan tomonda devor yo'q, korobka u yerga qo'yilmaydi
@@ -262,7 +263,7 @@ export function computeElectric(p) {
   for (const r of p.rooms) {
     if (!ROOM_TYPES[r.type].heated || floorOf(r) >= (p.floors || 1)) continue;
     const f = floorOf(r);
-    if (!p.items.some((i) => i.kind === "light" && floorOf(i) === f && i.x > r.x && i.x < r.x + r.w && i.y > r.y && i.y < r.y + r.d)) warnings.push(`${r.name}: chiroq yo'q.`);
+    if (!p.items.some((i) => i.kind === "light" && floorOf(i) === f && inRoom(r, i.x, i.y))) warnings.push(`${r.name}: chiroq yo'q.`);
   }
   return out;
 }

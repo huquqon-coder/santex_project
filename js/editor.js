@@ -1,11 +1,12 @@
 // 2D reja muharriri (SVG). Tahrirlash xona, ochilma va jihozlar ustida ishlaydi.
 import { ITEM_KINDS, ROOM_TYPES, item, kindOf, opening, room } from "./model.js";
-import { bounds, columnRects, cornerAngle, fitBeams, floorOf, fv, nearestSide, nearestWall, neighbour, onBeam, openingRect, roomAt, sharedSpan } from "./geometry.js";
+import { bounds, columnRects, cornerAngle, fitBeams, floorOf, fv, nearestSide, nearestWall, neighbour, onBeam, openingRect, roomAt, sharedSpan, sideInfo, sidesOf } from "./geometry.js";
+import { badShape, edgeDist, fromPoints, labelPoint, outline, pins, repin, roomArea, setSagitta, setVerts, sideKeys, sideOf as wallOf, verts } from "./shape.js";
 
 const SNAP = 10;
 const snap = (v) => Math.round(v / SNAP) * SNAP;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const ONE_ONLY = new Set(["boiler", "panel", "waterin", "sewerout", "heater", "tank"]);
+export const ONE_ONLY = new Set(["boiler", "panel", "waterin", "sewerout", "heater", "tank"]);
 const mid = (pts) => {
   // Polilinyaning o'rtasidagi nuqta va yo'nalishi
   const L = pts.slice(1).reduce((a, q, i) => a + Math.hypot(q[0] - pts[i][0], q[1] - pts[i][1]), 0);
@@ -70,6 +71,7 @@ function wallAngle(p, i, k) {
 }
 function openSymbol(p, o, z) {
   const r = p.rooms.find((x) => x.id === o.room), L = o.w;
+  if (z.f) return slantSymbol(p, o, z.f);
   if (o.kind === "beam") {
     // To'sin tepada: chetlari uzuq chiziq bilan, ustunlar to'ldirilgan kvadrat
     const h = z.axis === "h", cx = z.x + z.w / 2, cy = z.y + z.d / 2;
@@ -91,6 +93,20 @@ function openSymbol(p, o, z) {
   const dir = o.side === "w" ? 1 : -1, e = hx + dir * L, sw = o.side === "w" ? 1 : 0;
   return `<path class="sym" d="M${hx} ${hy}H${e}A${L} ${L} 0 0 ${sw} ${hx} ${hy + L}"/>`;
 }
+// Qiya va yoy devordagi ochilma: mahalliy o'qda chiziladi (x devor bo'ylab, y xona ichiga), keyin buriladi
+const slantAt = (f) => `matrix(${f.tx} ${f.ty} ${-f.nx} ${-f.ny} ${f.cx} ${f.cy})`;
+function slantSymbol(p, o, f) {
+  const L = f.len, a = -L / 2, t = f.t / 2;
+  let s;
+  if (o.kind === "window") s = `<path class="sym" d="M${a} 0h${L}"/>`;
+  else if (o.kind === "beam") {
+    const cols = columnRects(p, o);
+    s = `<path class="sym beam" d="M${a} ${-t}h${L}M${a} ${t}h${L}"/>` + (L >= 120 ? `<text class="bt" transform="${f.tx < -0.01 ? "rotate(180)" : ""}" y="5" ${cols.length % 2 ? `dx="${-Math.min(L / 4, 90)}"` : ""}>Rigel</text>` : "");
+    return `<g transform="${slantAt(f)}">${s}</g>` + cols.map((c) => `<rect class="col" transform="${slantAt(c.f)}" x="${-c.f.len / 2}" y="${-c.f.t / 2}" width="${c.f.len}" height="${c.f.t}"/>`).join("");
+  } else s = `<path class="sym" d="M${a} ${t}V${t + L}A${L} ${L} 0 0 0 ${a + L} ${t}"/>`;
+  return `<g transform="${slantAt(f)}">${s}</g>`;
+}
+const polyPts = (q) => q.map((a) => `${a[0].toFixed(1)},${a[1].toFixed(1)}`).join(" ");
 const sideOf = (o) => ({
   x: (r) => (o.side === "w" ? r.x : r.x + r.w),
   y: (r) => (o.side === "n" ? r.y : r.y + r.d),
@@ -100,7 +116,7 @@ export class Editor {
   constructor(svg, ctx) {
     this.svg = svg; this.ctx = ctx;
     this.vb = { x: -200, y: -200, w: 1500, h: 1100 };
-    this.drag = null; this.preview = null;
+    this.drag = null; this.preview = null; this.draft = null; this.hover = null; this.tap = null;
     svg.addEventListener("pointerdown", (e) => this.down(e));
     svg.addEventListener("pointermove", (e) => this.move(e));
     svg.addEventListener("pointerup", (e) => this.up(e));
@@ -133,11 +149,19 @@ export class Editor {
   down(e) {
     const c = this.ctx, q = this.pt(e), tool = c.tool, v = fv(c.p, c.floor);
     this.svg.setPointerCapture(e.pointerId);
+    // Qo'l asbobi yoki sichqoncha o'rta tugmasi: butun chizma suriladi, obyektlarga tegilmaydi
+    if (tool === "hand" || e.button === 1) {
+      e.preventDefault();
+      this.drag = { type: "pan", sx: e.clientX, sy: e.clientY, vx: this.vb.x, vy: this.vb.y };
+      this.svg.classList.add("grab");
+      return;
+    }
     const onHandle = e.target.closest('[data-t="handle"]');
     if (tool === "room" && !onHandle && !roomAt(v, q.x, q.y)) {
       this.drag = { type: "new", x0: this.edge(q.x, "x"), y0: this.edge(q.y, "y") };
       return;
     }
+    if (tool === "poly" && !onHandle) { this.addPoint(q); return; }
     if (tool === "door" || tool === "window" || tool === "entry") {
       const s = nearestSide(v, q.x, q.y);
       if (s) {
@@ -191,6 +215,7 @@ export class Editor {
       if (type === "handle") {
         c.commit();
         const r = c.p.rooms.find((x) => x.id === id);
+        if (t.dataset.h[0] === "v" || t.dataset.h[0] === "m") { this.grabVertex(r, t.dataset.h, e.timeStamp); return; }
         this.drag = { type: "handle", r, h: t.dataset.h, x0: q.x, y0: q.y, o: { ...r } };
         return;
       }
@@ -210,9 +235,75 @@ export class Editor {
     c.select(null);
     this.drag = { type: "pan", sx: e.clientX, sy: e.clientY, vx: this.vb.x, vy: this.vb.y };
   }
+  // Ko'pburchak chizish: har bosish bitta burchak, birinchi nuqtaga qaytish yoki Enter xonani yopadi
+  addPoint(q) {
+    const D = this.draft || (this.draft = []), k = this.vb.w / 60, a = this.draftSnap(q);
+    if (D.length >= 3 && Math.hypot(q.x - D[0][0], q.y - D[0][1]) < k) return this.finishDraft();
+    const l = D[D.length - 1];
+    if (l && Math.hypot(a[0] - l[0], a[1] - l[1]) < 10) return D.length >= 3 ? this.finishDraft() : undefined;
+    D.push(a); this.hover = a; this.draw();
+  }
+  finishDraft() {
+    const c = this.ctx, D = this.draft;
+    if (!D) return;
+    const r = room("living", 0, 0, 100, 100), err = fromPoints(r, D);
+    if (err) { c.notice(err); this.draw(); return; }
+    this.draft = null; this.hover = null;
+    c.commit(); r.floor = c.floor; c.p.rooms.push(r); c.select({ type: "room", id: r.id }); c.changed();
+  }
+  undoPoint() { this.draft?.pop(); if (!this.draft?.length) this.draft = null; this.draw(); }
+  cancelDraft() { this.draft = null; this.hover = null; this.draw(); }
+  // Qo'shni devorga, oldingi va birinchi nuqta bilan bir chiziqqa yopishadi
+  draftSnap(q) {
+    const D = this.draft || [], near = [D[D.length - 1], D[0]].filter(Boolean);
+    const ax = (v, i, n) => { const s = near.find((a) => Math.abs(a[i] - v) < 14); return s ? s[i] : this.edge(v, n); };
+    return [ax(q.x, 0, "x"), ax(q.y, 1, "y")];
+  }
+  // Burchak (v) yoki devor o'rtasi (m) tutqichi. Burchakni ikki marta bosish uni o'chiradi
+  grabVertex(r, h, time) {
+    const c = this.ctx, i = +h.slice(1), V = verts(r), keep = pins(c.p, r, sideInfo);
+    if (h[0] === "v" && this.tap?.id === r.id + h && time - this.tap.time < 400) {
+      this.tap = null;
+      if (V.length <= 3) { c.discardCommit(); return c.notice("Xonada kamida uchta burchak qolishi kerak."); }
+      const old = { ...r };
+      setVerts(r, V.filter((_, k) => k !== i));
+      const err = badShape(r);
+      if (err) { Object.assign(r, old); c.discardCommit(); return c.notice(err); }
+      r.shape = "free"; repin(r, keep, sideInfo, sidesOf); c.changed();
+      return;
+    }
+    this.tap = { id: r.id + h, time };
+    this.drag = { type: "vert", r, i, V, keep, bend: h[0] === "m" && !!V[i][2], add: h[0] === "m" && !V[i][2], old: { ...r } };
+  }
+  moveVertex(d, q) {
+    const V = d.V.map((a) => [...a]);
+    if (d.bend) {
+      const s = wallOf(d.old, d.i), [a, b] = [V[d.i], V[(d.i + 1) % V.length]], c = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      setVerts(d.r, V);
+      setSagitta(d.r, d.i, snap(((q.x - (a[0] + b[0]) / 2) * (b[1] - a[1]) - (q.y - (a[1] + b[1]) / 2) * (b[0] - a[0])) / c));
+      return s;
+    }
+    const others = V.filter((_, k) => d.add || k !== d.i);
+    const ax = (v, i, n) => { const s = others.find((a) => Math.abs(a[i] - v) < 12); return s ? s[i] : this.edge(v, n, d.r); };
+    const at = [ax(q.x, 0, "x"), ax(q.y, 1, "y")];
+    if (d.add) V.splice(d.i + 1, 0, [...at, 0]); else V[d.i] = [...at, V[d.i][2]];
+    setVerts(d.r, V); d.r.shape = "free";
+  }
+  dropVertex(d) {
+    const err = badShape(d.r);
+    if (err) { for (const k of ["x", "y", "w", "d", "pts", "shape"]) d.r[k] = d.old[k]; this.ctx.discardCommit(); this.ctx.notice(err); this.draw(); return; }
+    // Eshik va derazalar rejadagi joyida qoladi
+    repin(d.r, d.keep, sideInfo, sidesOf, !d.add);
+    this.ctx.changed();
+  }
   move(e) {
-    const d = this.drag; if (!d) return;
+    const d = this.drag;
+    if (!d) {
+      if (this.ctx.tool === "poly" && this.draft) { this.hover = this.draftSnap(this.pt(e)); this.draw(); }
+      return;
+    }
     const q = this.pt(e);
+    if (d.type === "vert") { this.moveVertex(d, q); d.moved = true; this.draw(); return; }
     if (d.type === "pan") {
       const k = this.vb.w / this.svg.clientWidth;
       this.vb.x = d.vx - (e.clientX - d.sx) * k; this.vb.y = d.vy - (e.clientY - d.sy) * k;
@@ -230,8 +321,15 @@ export class Editor {
     if (d.type === "item") { d.i.x = snap(d.o.x + q.x - d.x0); d.i.y = snap(d.o.y + q.y - d.y0); }
     if (d.type === "rad") {
       // Radiator faqat o'z xonasining devorlari bo'ylab suriladi
-      const r = d.r, opts = [
-        ["n", q.x - r.x, Math.abs(q.y - r.y), r.w], ["s", q.x - r.x, Math.abs(q.y - r.y - r.d), r.w],
+      const r = d.r;
+      if (r.pts) {
+        const best = sideKeys(r).map((k) => ({ k, q: wallOf(r, k).proj(q.x, q.y) })).sort((a, b) => a.q.d - b.q.d)[0], len = wallOf(r, best.k).len;
+        const rr = this.ctx.res.heat.rads.find((x) => x.id === d.e.id), half = Math.min(len / 2, (rr?.w || 60) / 2 + 5);
+        d.e.side = best.k; d.e.off = Math.max(half, Math.min(len - half, snap(best.q.off)));
+        if (rr) { const s = wallOf(r, best.k, d.e.off), [x, y] = s.at(d.e.off); Object.assign(rr, { side: best.k, off: d.e.off, x: x - s.nx * 9, y: y - s.ny * 9, ang: (Math.atan2(s.ty, s.tx) * 180) / Math.PI }); }
+        d.moved = true; this.draw(); return;
+      }
+      const opts = [        ["n", q.x - r.x, Math.abs(q.y - r.y), r.w], ["s", q.x - r.x, Math.abs(q.y - r.y - r.d), r.w],
         ["w", q.y - r.y, Math.abs(q.x - r.x), r.d], ["e", q.y - r.y, Math.abs(q.x - r.x - r.w), r.d],
       ].sort((a, b) => a[2] - b[2]);
       const [side, off, , len] = opts[0];
@@ -248,10 +346,10 @@ export class Editor {
     if (d.type === "open") {
       const r = this.ctx.p.rooms.find((x) => x.id === d.o.room);
       const h = d.o.side === "n" || d.o.side === "s";
-      const len = h ? r.w : r.d, half = d.o.w / 2;
+      const w = sideInfo(r, d.o.side), len = w.len, half = d.o.w / 2;
       // Rigel faqat qo'shni xona bilan umumiy devor ichida suriladi
       const sp = (d.o.kind === "beam" && sharedSpan(fv(this.ctx.p, floorOf(r)), r, d.o.side, d.o.off)) || [0, len];
-      d.o.off = Math.max(sp[0] + half, Math.min(sp[1] - half, snap(h ? q.x - r.x : q.y - r.y)));
+      d.o.off = Math.max(sp[0] + half, Math.min(sp[1] - half, snap(r.pts ? w.proj(q.x, q.y).off : h ? q.x - r.x : q.y - r.y)));
     }
     if (d.type === "handle") {
       const r = d.r, o = d.o, min = 100;
@@ -265,7 +363,7 @@ export class Editor {
     this.draw();
   }
   up() {
-    const d = this.drag; this.drag = null;
+    const d = this.drag; this.drag = null; this.svg.classList.remove("grab");
     if (!d) return;
     if (d.type === "new") {
       const v = this.preview; this.preview = null;
@@ -277,6 +375,7 @@ export class Editor {
       } else this.draw();
       return;
     }
+    if (d.type === "vert") { if (d.moved) this.dropVertex(d); else this.ctx.discardCommit(); return; }
     if (d.type === "handle" && d.moved) this.keepOpenings(d);
     if (d.type === "pan") return;
     if (d.moved) this.ctx.changed(); else this.ctx.discardCommit();
@@ -313,6 +412,14 @@ export class Editor {
   }
   dims(o, r) {
     const pad = this.vb.w / 40, fs = this.vb.w / 75;
+    if (r.pts) {
+      // Har devor uzunligi va raqami, xona tashqarisida
+      sideKeys(r).forEach((k) => {
+        const s = wallOf(r, k), [x, y] = s.at(s.len / 2);
+        o.push(`<text class="ld" style="font-size:${fs}px" x="${x + s.nx * pad}" y="${y + s.ny * pad + fs / 3}">${+k + 1}: ${Math.round(s.len)}</text>`);
+      });
+      return;
+    }
     o.push(`<text class="ld" style="font-size:${fs}px" x="${r.x + r.w / 2}" y="${r.y - pad / 2}">${r.w}</text>`);
     o.push(`<text class="ld" style="font-size:${fs}px" transform="rotate(-90 ${r.x - pad / 2} ${r.y + r.d / 2})" x="${r.x - pad / 2}" y="${r.y + r.d / 2}">${r.d}</text>`);
   }
@@ -323,11 +430,17 @@ export class Editor {
     const t = p.wallT, o = [];
     const b = bounds(p.rooms.length ? p : this.ctx.p);
     // Pastki qavat devorlari mo'ljal uchun xira ko'rinadi
-    if (floor > 0) for (const r of fv(this.ctx.p, floor - 1).rooms) o.push(`<rect class="under" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.d}"/>`);
-    for (const r of p.rooms) o.push(`<rect class="w" x="${r.x - t}" y="${r.y - t}" width="${r.w + 2 * t}" height="${r.d + 2 * t}"/>`);
+    if (floor > 0) for (const r of fv(this.ctx.p, floor - 1).rooms) o.push(r.pts ? `<polygon class="under" points="${polyPts(outline(r).poly)}"/>` : `<rect class="under" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.d}"/>`);
+    for (const r of p.rooms) o.push(r.pts ? `<polygon class="w pw" style="stroke-width:${2 * t}px" points="${polyPts(outline(r).poly)}"/>` : `<rect class="w" x="${r.x - t}" y="${r.y - t}" width="${r.w + 2 * t}" height="${r.d + 2 * t}"/>`);
     for (const r of p.rooms) {
       const s = sel?.type === "room" && sel.id === r.id;
       const hit = tab === "plan" ? `data-t="room" data-id="${r.id}"` : "";
+      if (r.pts) {
+        const [lx, ly] = labelPoint(r);
+        o.push(`<polygon ${hit} class="r ${ROOM_TYPES[r.type].heated ? "" : "cold"} ${s ? "s" : ""}" points="${polyPts(outline(r).poly)}"/>`);
+        o.push(`<text class="rn" x="${lx}" y="${ly - 6}">${esc(r.name)}</text><text class="rs" x="${lx}" y="${ly + 24}">${(roomArea(r) / 1e4).toFixed(1).replace(".", ",")} m²</text>`);
+        continue;
+      }
       o.push(`<rect ${hit} class="r ${ROOM_TYPES[r.type].heated ? "" : "cold"} ${s ? "s" : ""}" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.d}"/>`);
       o.push(`<text class="rn" x="${r.x + r.w / 2}" y="${r.y + r.d / 2 - 6}">${esc(r.name)}</text>`);
       o.push(`<text class="rs" x="${r.x + r.w / 2}" y="${r.y + r.d / 2 + 24}">${r.w} × ${r.d}</text>`);
@@ -335,7 +448,8 @@ export class Editor {
     for (const q of p.openings) {
       const z = openingRect(p, q); if (!z) continue;
       const s = sel?.type === "open" && sel.id === q.id;
-      o.push(`<rect ${tab === "plan" ? `data-t="open" data-id="${q.id}"` : ""} class="op ${q.kind} ${s ? "s" : ""}" x="${z.x}" y="${z.y}" width="${z.w}" height="${z.d}"/>`);
+      if (z.f) o.push(`<rect ${tab === "plan" ? `data-t="open" data-id="${q.id}"` : ""} class="op ${q.kind} ${s ? "s" : ""}" transform="${slantAt(z.f)}" x="${-z.f.len / 2}" y="${-z.f.t / 2}" width="${z.f.len}" height="${z.f.t}"/>`);
+      else o.push(`<rect ${tab === "plan" ? `data-t="open" data-id="${q.id}"` : ""} class="op ${q.kind} ${s ? "s" : ""}" x="${z.x}" y="${z.y}" width="${z.w}" height="${z.d}"/>`);
       o.push(openSymbol(p, q, z));
     }
     if (tab === "heat" && res) this.heat(o, res.heat);
@@ -360,11 +474,27 @@ export class Editor {
         const h = Math.max(16, this.vb.w / 70), [X, Y, W, D] = [r.x, r.y, r.w, r.d];
         const list = [["n", X + W / 2, Y], ["s", X + W / 2, Y + D], ["w", X, Y + D / 2], ["e", X + W, Y + D / 2],
           ["nw", X, Y], ["ne", X + W, Y], ["sw", X, Y + D], ["se", X + W, Y + D]];
+        if (r.pts) {
+          list.length = 0;
+          outline(r).V.forEach((a, i) => list.push([`v${i}`, a[0], a[1]]));
+          sideKeys(r).forEach((k) => { const w = wallOf(r, k); if (w.len > 60) list.push([`m${k}`, ...w.at(w.len / 2)]); });
+        }
         for (const [n, x, y] of list) {
+          if (r.pts) {
+            o.push(n[0] === "v" ? `<circle data-t="handle" data-h="${n}" data-id="${r.id}" class="hd vx" cx="${x}" cy="${y}" r="${h * 0.6}"><title>Burchakni suring, ikki marta bossangiz o'chadi</title></circle>`
+              : `<path data-t="handle" data-h="${n}" data-id="${r.id}" class="hd md" d="M${x} ${y - h * 0.55}l${h * 0.55} ${h * 0.55}l${-h * 0.55} ${h * 0.55}l${-h * 0.55} ${-h * 0.55}z"><title>${r.pts[+n.slice(1)][2] ? "Yoy qavariqligini o'zgartirish" : "Suring: yangi burchak qo'shiladi"}</title></path>`);
+            continue;
+          }
           o.push(`<rect data-t="handle" data-h="${n}" data-id="${r.id}" class="hd ${n}" x="${x - h / 2}" y="${y - h / 2}" width="${h}" height="${h}"/>`);
         }
         this.dims(o, r);
       }
+    }
+    if (this.draft && this.ctx.tool === "poly") {
+      const D = this.draft, h = this.hover || D[D.length - 1], l = D[D.length - 1], fs = this.vb.w / 70, ln = Math.round(Math.hypot(h[0] - l[0], h[1] - l[1]));
+      o.push(`<polygon class="pv" points="${polyPts([...D, h])}"/>`);
+      D.forEach((a, i) => o.push(`<circle class="hd vx" cx="${a[0]}" cy="${a[1]}" r="${this.vb.w / (i ? 130 : 80)}"/>`));
+      if (ln) o.push(`<text class="ld" style="font-size:${fs}px" x="${(h[0] + l[0]) / 2}" y="${(h[1] + l[1]) / 2 - fs / 2}">${ln}</text>`);
     }
     if (this.preview) {
       const v = this.preview;
@@ -408,6 +538,12 @@ export class Editor {
     }
     const sel = this.ctx.sel;
     for (const r of h.rads.filter((q) => onFloor(q, f))) {
+      if (r.ang !== undefined) {
+        o.push(`<rect data-t="rad" data-id="${r.id}" class="rad ${r.kind} ${sel?.type === "rad" && sel.id === r.id ? "s" : ""}" transform="translate(${r.x} ${r.y}) rotate(${r.ang})" x="${-r.w / 2}" y="-8" width="${r.w}" height="16"><title>R${r.no}: ${r.label}, ${Math.round(r.power)} W</title></rect>`);
+        const a = (r.ang * Math.PI) / 180;
+        o.push(`<text class="rl" x="${r.x - Math.sin(a) * 24}" y="${r.y + Math.cos(a) * 24 + 5}">${r.short}</text>`);
+        continue;
+      }
       const W = r.horiz ? r.w : 16, D = r.horiz ? 16 : r.w, s = sel?.type === "rad" && sel.id === r.id;
       o.push(`<rect data-t="rad" data-id="${r.id}" class="rad ${r.kind} ${s ? "s" : ""}" x="${r.x - W / 2}" y="${r.y - D / 2}" width="${W}" height="${D}"><title>R${r.no}: ${r.label}, ${Math.round(r.power)} W</title></rect>`);
       o.push(`<text class="rl" x="${r.x}" y="${r.y + (r.horiz ? -18 : 5)}">${r.short}</text>`);

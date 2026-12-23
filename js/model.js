@@ -1,3 +1,4 @@
+import { roomArea } from "./shape.js";
 // Loyiha ma'lumoti va namunalar. Barcha o'lchamlar santimetrda, rejada x o'ngga, y pastga.
 
 export const ROOM_TYPES = {
@@ -67,7 +68,7 @@ export const tankBase = (t, p) => {
 };
 // Uy kattaligiga qarab bochka: xonalar maydonidan odam soni, kishiga kuniga 150 l, bir kunlik zaxira
 export function tankNeed(p) {
-  const area = p.rooms.filter((r) => ROOM_TYPES[r.type].heated && (r.floor || 0) < (p.floors || 1)).reduce((a, r) => a + (r.w * r.d) / 1e4, 0);
+  const area = p.rooms.filter((r) => ROOM_TYPES[r.type].heated && (r.floor || 0) < (p.floors || 1)).reduce((a, r) => a + roomArea(r) / 1e4, 0);
   const people = Math.max(3, Math.ceil(area / 25)), day = people * 150;
   return { people, day, vol: TANK_VOLUMES.find((v) => v >= day) || TANK_VOLUMES[TANK_VOLUMES.length - 1] };
 }

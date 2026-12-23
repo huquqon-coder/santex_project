@@ -1,6 +1,7 @@
 // Iliq pol: issiqlik berishi, quvur uzunligi va konturlar. Qiymatlar taxminiy, quvur PEX 16×2.
 import { kindOf } from "./model.js";
 import { fv, nearestWall } from "./geometry.js";
+import { clampInto, roomArea, scan } from "./shape.js";
 
 // Ostiga iliq pol yotqizilmaydigan jihozlar: vanna, dush poddoni, unitaz, kir mashinasi va boshqalar
 const FIXED = new Set(["bathtub", "shower", "toilet", "squat", "wudu", "washer", "tank", "boiler", "stairs"]);
@@ -13,7 +14,7 @@ export function footprint(p, i) {
   if (i.kind === "stairs") { if (i.rot) [w, d] = [d, w]; }
   else if (k.btype !== "corner") {
     const n = nearestWall(p, i.x, i.y);
-    if (n.d !== undefined && n.d <= Math.max(w, d) / 2 + 40 && n.ix) [w, d] = [d, w];
+    if (n.d !== undefined && n.d <= Math.max(w, d) / 2 + 40 && Math.abs(n.ix) > 0.7) [w, d] = [d, w];
   }
   return { x: i.x - w / 2, y: i.y - d / 2, w, d };
 }
@@ -54,7 +55,7 @@ export function ufhRoom(r, p, ti) {
   const tm = (ts + tr) / 2;
   const step = r.ufhStep || p.ufhStep || 15, cover = r.ufhCover || p.ufhCover || "tile";
   const blocks = ufhBlocks(p, r);
-  const area = Math.max(0, (r.w * r.d - unionArea(blocks)) / 1e4) * ACTIVE;
+  const area = Math.max(0, (roomArea(r) - unionArea(blocks)) / 1e4) * ACTIVE;
   // Pol yuzasi xonada 29 °C, hammomda 33 °C dan issiq bo'lmasligi kerak
   const qMax = 8.92 * Math.pow(Math.max(1, (r.type === "bath" ? 33 : 29) - ti), 1.1);
   const q = Math.min(qMax, K_STEP[step] * COVERS[cover].k * Math.max(0, tm - ti));
@@ -73,6 +74,11 @@ export function meander(r, step, loops, blocks = []) {
   const cut = blocks.map((b) => (along ? { a: b.x0, b: b.x1, c0: b.y0, c1: b.y1 } : { a: b.y0, b: b.y1, c0: b.x0, c1: b.x1 }));
   const free = (c) => {
     let iv = [[u0, u1]];
+    // Murakkab shakl: qator xona ichida va qiya devordan ham pad narida qolgan bo'laklarga bo'linadi
+    if (r.pts) {
+      const cross = (A, B) => A.flatMap(([a, b]) => B.map(([s, e]) => [Math.max(a, s), Math.min(b, e)])).filter(([a, b]) => b > a);
+      iv = [c - pad + 1, c, c + pad - 1].map((q) => scan(r, q, along)).reduce(cross).map(([a, b]) => [a + pad, b - pad]).filter(([a, b]) => b - a > gap);
+    }
     for (const q of cut.filter((q) => c > q.c0 && c < q.c1)) {
       iv = iv.flatMap(([s, e]) => [[s, Math.min(e, q.a)], [Math.max(s, q.b), e]]).filter(([s, e]) => e - s > gap);
     }
@@ -99,6 +105,7 @@ export function meander(r, step, loops, blocks = []) {
 
 // Kollektorga eng yaqin xona chekkasi: konturning kirish nuqtasi
 export function entryPoint(r, m) {
+  if (r.pts) return clampInto(r, m.x, m.y, 20);
   return {
     x: Math.max(r.x + 20, Math.min(r.x + r.w - 20, m.x)),
     y: Math.max(r.y + 20, Math.min(r.y + r.d - 20, m.y)),

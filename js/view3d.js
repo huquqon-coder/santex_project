@@ -5,7 +5,8 @@ import { FIX, hotOf, pumped } from "./plumbing.js";
 // Pol ostidagi qatlamlar, m (toza pol sathi 0): iliq pol stяжkada, suv quvurlari undan pastroqda,
 // kanalizatsiya eng pastda. Isitish magistrali pol ustida plintus bo'ylab qoladi.
 const Y_UFH = -0.035, Y_WATER = -0.07, Y_SEWER = { 50: -0.14, 110: -0.22 };
-import { bounds, columnRects, cornerAngle, floorList, floorOf, fv, nearestWall, openingRect, roomAt, sideInfo, wallBoxes } from "./geometry.js";
+import { bounds, columnRects, cornerAngle, floorList, floorOf, fv, nearestWall, openingRect, roomAt, sideInfo, wallBoxes, wallQuads } from "./geometry.js";
+import { outline } from "./shape.js";
 import * as P from "./models3d.js";
 
 const THREE = window.THREE;
@@ -132,6 +133,25 @@ export class View3D {
     b.castShadow = mat !== this.mat.ghost; b.receiveShadow = true;
     this.group.add(b); return b;
   }
+  // Ko'pburchak asosli jism: pts rejada, sm; y dan h balandlikka. holes: ichidagi teshiklar
+  prism(pts, y, h, mat, holes = []) {
+    if (h <= 0) return null;
+    const path = (Q, S) => { Q.forEach(([a, b], i) => (i ? S.lineTo(m(a), m(b)) : S.moveTo(m(a), m(b)))); S.closePath(); return S; };
+    const s = path(pts, new THREE.Shape());
+    for (const q of holes) s.holes.push(path(q, new THREE.Path()));
+    const b = new THREE.Mesh(new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: false }), mat);
+    b.rotation.x = Math.PI / 2; b.position.y = y + h;
+    b.castShadow = mat !== this.mat.ghost; b.receiveShadow = true;
+    this.group.add(b); return b;
+  }
+  // Devor yo'nalishi bo'yicha burilgan quti; f - openingRect dagi yo'nalish
+  slab3(f, y, h, mat) {
+    if (h <= 0) return null;
+    const b = new THREE.Mesh(new THREE.BoxGeometry(m(f.len), h, m(f.t)), mat);
+    b.position.set(m(f.cx), y + h / 2, m(f.cy)); b.rotation.y = Math.atan2(-f.ty, f.tx);
+    b.castShadow = mat !== this.mat.ghost; b.receiveShadow = true;
+    this.group.add(b); return b;
+  }
   tube(a, b, r, mat) {
     const d = b.clone().sub(a), len = d.length();
     if (len < 0.001) return;
@@ -163,7 +183,8 @@ export class View3D {
     const s = new THREE.Shape(); s.moveTo(-90, -90); s.lineTo(90, -90); s.lineTo(90, 90); s.lineTo(-90, 90); s.closePath();
     if (pit) {
       const h = new THREE.Path();
-      h.moveTo(pit.x0, -pit.y1); h.lineTo(pit.x1, -pit.y1); h.lineTo(pit.x1, -pit.y0); h.lineTo(pit.x0, -pit.y0); h.closePath();
+      if (pit.pts) { pit.pts.forEach(([a, b], i) => (i ? h.lineTo(m(a), -m(b)) : h.moveTo(m(a), -m(b)))); h.closePath(); }
+      else { h.moveTo(pit.x0, -pit.y1); h.lineTo(pit.x1, -pit.y1); h.lineTo(pit.x1, -pit.y0); h.lineTo(pit.x0, -pit.y0); h.closePath(); }
       s.holes.push(h);
     }
     const g = new THREE.Mesh(new THREE.ShapeGeometry(s), this.mat.ground);
@@ -212,6 +233,14 @@ export class View3D {
   slabPlate(rooms, y, th, mat, all, f) {
     const stairs = f > 0 ? all.items.filter((i) => i.kind === "stairs" && floorOf(i) < f) : [];
     for (const r of rooms) {
+      if (r.pts) {
+        const holes = stairs.filter((s) => roomAt({ rooms: [r] }, s.x, s.y)).map((s) => {
+          const k = ITEM_KINDS.stairs, w = (s.rot ? k.d : k.w) / 2, d = (s.rot ? k.w : k.d) / 2;
+          return [[s.x - w, s.y - d], [s.x + w, s.y - d], [s.x + w, s.y + d], [s.x - w, s.y + d]];
+        }).filter((q) => q.every(([x, yy]) => roomAt({ rooms: [r] }, x, yy)));
+        this.prism(outline(r).poly, y, th, mat, holes);
+        continue;
+      }
       let rects = [[r.x, r.y, r.w, r.d]];
       for (const s of stairs) {
         const k = ITEM_KINDS.stairs, w = s.rot ? k.d : k.w, d = s.rot ? k.w : k.d;
@@ -246,15 +275,35 @@ export class View3D {
       if (ghost) mat = this.mat.ghost;
       else if (ROOM_TYPES[r.type].heated) {
         const key = r.type === "bath" ? "bath" : r.type === "kitchen" ? "tile" : "wood";
-        const t = this.tex[key].clone(); t.needsUpdate = true; t.repeat.set(m(r.w) / 1.2, m(r.d) / 1.2);
+        const t = this.tex[key].clone(); t.needsUpdate = true;
+        // Ko'pburchak polda tekstura koordinatasi metrda
+        if (r.pts) t.repeat.set(1 / 1.2, 1 / 1.2); else t.repeat.set(m(r.w) / 1.2, m(r.d) / 1.2);
         mat = new THREE.MeshStandardMaterial({ map: t, roughness: key === "wood" ? 0.7 : 0.35 });
       }
       return see ? seeThrough(mat === this.mat.cold ? mat.clone() : mat) : mat;
     };
 
     for (const b of wallBoxes(p)) this.box(m(b.x), -under, m(b.y), m(b.w), wallH + under, m(b.d), W);
+    for (const q of wallQuads(p)) this.prism(q, -under, wallH + under, W);
     for (const o of p.openings) {
       const q = openingRect(p, o); if (!q) continue;
+      if (q.f) {
+        const F = q.f, top = m(o.sill + o.h), sill = m(o.sill), vis = Math.min(top, wallH);
+        this.slab3(F, 0, Math.min(sill, wallH), W);
+        this.slab3(F, top, wallH - top, W);
+        if (o.kind === "beam") {
+          if (top >= wallH) { const g = this.slab3(F, top, H - top, ghost ? this.mat.ghost : this.mat.beam); if (g) g.castShadow = false; }
+          for (const c of columnRects(p, o)) this.slab3(c.f, -under, vis + under, W);
+          const r = p.rooms.find((x) => x.id === o.room);
+          this.slab3(F, -0.02, 0.02, floorMat({ type: r.type, w: F.len, d: F.t }));
+          if (f > 0) this.slab3(F, -slab, slab - 0.02, ghost ? this.mat.ghost : see ? seeThrough(this.mat.cold.clone()) : this.mat.cold);
+        } else if (!ghost) {
+          const obj = o.kind === "window" ? P.windowFrame(m(F.len), Math.max(0, vis - sill)) : P.door(m(F.len), vis, o.kind);
+          obj.position.set(m(F.cx), sill, m(F.cy)); obj.rotation.y = Math.atan2(-F.ty, F.tx);
+          this.group.add(obj);
+        }
+        continue;
+      }
       const [x, z, w, d] = [m(q.x), m(q.y), m(q.w), m(q.d)];
       const top = m(o.sill + o.h), sill = m(o.sill);
       if (o.sill) this.box(x, 0, z, w, Math.min(sill, wallH), d, W);
@@ -278,12 +327,17 @@ export class View3D {
     }
     for (const r of p.rooms) {
       const lowered = r === pitRoom ? -pitD : 0, mat = floorMat(r);
-      if (f === 0) this.box(m(r.x), lowered - 0.02, m(r.y), m(r.w), 0.02, m(r.d), mat);
+      if (f === 0 && r.pts) this.prism(outline(r).poly, lowered - 0.02, 0.02, mat);
+      else if (f === 0) this.box(m(r.x), lowered - 0.02, m(r.y), m(r.w), 0.02, m(r.d), mat);
       else this.slabPlate([r], -0.02, 0.02, mat, all, f);
     }
     if (f > 0) this.slabPlate(p.rooms, -slab, slab - 0.02, ghost ? this.mat.ghost : see ? seeThrough(this.mat.cold.clone()) : this.mat.cold, all, f);
     // Qozon chuquri: tashqi devorlar pastga davom etadi, tushish zinasi bilan
-    if (pitRoom) {
+    if (pitRoom?.pts) {
+      const Q = wallQuads({ ...p, rooms: [pitRoom], openings: [] });
+      for (const q of Q) this.prism(q, -pitD, pitD, ghost ? this.mat.ghost : this.mat.cold);
+      if (f === 0) this.ground({ pts: Q.map((q) => q[3]) });
+    } else if (pitRoom) {
       const r = pitRoom, t = m(p.wallT), [x, y, w, d] = [m(r.x), m(r.y), m(r.w), m(r.d)];
       const c = ghost ? this.mat.ghost : this.mat.cold;
       this.box(x - t, -pitD, y - t, w + 2 * t, pitD, t, c);
@@ -300,6 +354,7 @@ export class View3D {
       const up = fv(all, f + 1).rooms;
       for (const r of p.rooms) {
         if (up.some((q) => q.x < r.x + r.w && r.x < q.x + q.w && q.y < r.y + r.d && r.y < q.y + q.d)) continue;
+        if (r.pts) { this.prism(outline({ ...r }).poly, H, 0.2, this.mat.cold); for (const w of wallQuads({ ...p, rooms: [r], openings: [] })) this.prism(w, H, 0.2, this.mat.cold); continue; }
         this.box(m(r.x) - 0.5, H, m(r.y) - 0.5, m(r.w) + 1, 0.2, m(r.d) + 1, this.mat.cold);
       }
     }
@@ -469,13 +524,13 @@ export class View3D {
       this.tube(V(c[0], y, c[1]), V(b[0], y, b[1]), r, mat);
     };
     for (const r of h.rads.filter((q) => q.floor === f)) {
-      const s = sideInfo(r.room, r.side), ix = -s.nx, iz = -s.ny, tx = iz, tz = -ix;
+      const s = sideInfo(r.room, r.side, r.off), ix = -s.nx, iz = -s.ny, tx = iz, tz = -ix;
       const x = m(r.x), z = m(r.y), half = m(r.w) / 2 + 0.04;
       const model = r.kind === "panel" ? P.radiatorPanel(m(r.len), m(r.h - 4), r.ptype) : r.kind === "bimetal" ? P.radiatorBimetal(r.sec) : P.radiator(r.sec);
       this.place(model, x, 0, z, ix, iz);
       const end = (k) => [x + tx * k * half, z + tz * k * half];
       const A = end(-1), B = end(1);
-      const yT = 0.13 + m(r.h) - 0.06, yB = 0.18, nx = s.nx !== 0;
+      const yT = 0.13 + m(r.h) - 0.06, yB = 0.18, nx = Math.abs(s.nx) > 0.5;
       // Quvurdan radiator chizig'igacha devorga tik, keyin radiator bo'ylab uning chetigacha, so'ng tepaga
       link(near(supL, x, z, supE), A, ySup, 0.012, this.mat.hot, nx);
       this.tube(V(A[0], ySup, A[1]), V(A[0], yT, A[1]), 0.012, this.mat.hot);
@@ -616,7 +671,7 @@ export async function snapshots(all, res, { w = 1400, h = 730, onStep, sys: only
           imgs.push({ title, ...v.persp(V(cx, f * step + 0.4, cz), rad, az, 55, 0.8) }); onStep?.(); await tick();
         }
         v.root.traverse((o) => { o.visible = true; });
-        out.rooms.push({ name: r.name, floor: f, w: r.w, d: r.d, imgs });
+        out.rooms.push({ name: r.name, floor: f, w: r.w, d: r.d, area: outline(r).area, free: !!r.pts, imgs });
       }
     }
   } finally { v.dispose(); }
