@@ -8,6 +8,7 @@ const Y_UFH = -0.035, Y_WATER = -0.07, Y_SEWER = { 50: -0.14, 110: -0.22 };
 import { bounds, columnRects, cornerAngle, floorList, floorOf, fv, nearestWall, openingRect, roomAt, sideInfo, wallBoxes, wallQuads } from "./geometry.js";
 import { outline } from "./shape.js";
 import * as P from "./models3d.js";
+import { stairOutline, stairPlan, stairRects, stairTurns } from "./stairs.js";
 
 const THREE = window.THREE;
 const m = (v) => v / 100;
@@ -234,17 +235,13 @@ export class View3D {
     const stairs = f > 0 ? all.items.filter((i) => i.kind === "stairs" && floorOf(i) < f) : [];
     for (const r of rooms) {
       if (r.pts) {
-        const holes = stairs.filter((s) => roomAt({ rooms: [r] }, s.x, s.y)).map((s) => {
-          const k = ITEM_KINDS.stairs, w = (s.rot ? k.d : k.w) / 2, d = (s.rot ? k.w : k.d) / 2;
-          return [[s.x - w, s.y - d], [s.x + w, s.y - d], [s.x + w, s.y + d], [s.x - w, s.y + d]];
-        }).filter((q) => q.every(([x, yy]) => roomAt({ rooms: [r] }, x, yy)));
+        const holes = stairs.filter((s) => roomAt({ rooms: [r] }, s.x, s.y)).map((s) => stairOutline(s, all)).filter((q) => q.every(([x, yy]) => roomAt({ rooms: [r] }, x, yy)));
         this.prism(outline(r).poly, y, th, mat, holes);
         continue;
       }
       let rects = [[r.x, r.y, r.w, r.d]];
-      for (const s of stairs) {
-        const k = ITEM_KINDS.stairs, w = s.rot ? k.d : k.w, d = s.rot ? k.w : k.d;
-        const hx0 = s.x - w / 2, hy0 = s.y - d / 2, hx1 = hx0 + w, hy1 = hy0 + d;
+      for (const { x: hx0, y: hy0, w, d } of stairs.flatMap((s) => stairRects(s, all))) {
+        const hx1 = hx0 + w, hy1 = hy0 + d;
         rects = rects.flatMap(([x, yy, rw, rd]) => {
           const x1 = x + rw, y1 = yy + rd;
           if (hx1 <= x || hx0 >= x1 || hy1 <= yy || hy0 >= y1) return [[x, yy, rw, rd]];
@@ -434,8 +431,8 @@ export class View3D {
       if (!k || i.kind === "jbox" || i.kind === "boiler" || i.kind === "riser" || i.kind === "manifold") continue;
       if (i.kind === "stairs") {
         if (floorOf(i) !== f) continue;
-        const s = P.stairs(m(k.w), m(k.d), step);
-        s.position.set(m(i.x), 0, m(i.y)); if (i.rot) s.rotation.y = Math.PI / 2;
+        const s = P.stairs(stairPlan(i, p));
+        s.position.set(m(i.x), 0, m(i.y)); s.rotation.y = (-stairTurns(i) * Math.PI) / 2;
         this.group.add(s); continue;
       }
       if (k.group === "elec" && !opt.elec) continue;

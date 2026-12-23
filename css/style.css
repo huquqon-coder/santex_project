@@ -173,6 +173,15 @@ input:not([type=checkbox]), select { font: 14px var(--body); padding: 5px 7px; b
 #planHint { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100% - 32px)); background: var(--panel); border: 1px solid var(--line); padding: 16px 18px; pointer-events: none; }
 #planHint ol { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 5px; }
 #plan .pv { fill: color-mix(in srgb, var(--accent) 20%, transparent); stroke: var(--accent); stroke-width: 3; stroke-dasharray: 10 8; }
+#plan .ud { cursor: move; }
+#plan .ud path { fill: none; stroke: var(--fg); stroke-width: 2; }
+#plan .ud .ue { stroke-width: 1.2; opacity: .6; }
+#plan .ud .uh { stroke: transparent; stroke-width: 26; }
+#plan .ud text { font: 600 20px var(--mono); fill: var(--fg); text-anchor: middle; paint-order: stroke; stroke: var(--panel); stroke-width: 5px; stroke-linejoin: round; }
+#plan .ud.s path:not(.uh) { stroke: var(--accent); }
+#plan .ud.s text { fill: var(--accent); }
+#plan .sn { fill: var(--accent); stroke: var(--panel); stroke-width: 1.5; pointer-events: none; }
+#plan.dim, #plan.dim * { cursor: crosshair !important; }
 #plan .dm { stroke: var(--muted); stroke-width: 1.5; }
 #plan .dt { font: 400 18px var(--mono); fill: var(--muted); text-anchor: middle; }
 #plan polyline { fill: none; pointer-events: none; stroke-linejoin: round; }

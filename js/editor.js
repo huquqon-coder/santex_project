@@ -1,5 +1,7 @@
 // 2D reja muharriri (SVG). Tahrirlash xona, ochilma va jihozlar ustida ishlaydi.
-import { ITEM_KINDS, ROOM_TYPES, item, kindOf, opening, room } from "./model.js";
+import { ITEM_KINDS, ROOM_TYPES, item, kindOf, opening, room, uid } from "./model.js";
+import { stairLines, stairPlan, stairTurns } from "./stairs.js";
+import { autoMode, dimBounds, dimGeo, floorDims, offAt, snapDim } from "./dims.js";
 import { bounds, columnRects, cornerAngle, fitBeams, floorOf, fv, nearestSide, nearestWall, neighbour, onBeam, openingRect, roomAt, sharedSpan, sideInfo, sidesOf } from "./geometry.js";
 import { badShape, edgeDist, fromPoints, labelPoint, outline, pins, repin, roomArea, setSagitta, setVerts, sideKeys, sideOf as wallOf, verts } from "./shape.js";
 
@@ -27,11 +29,6 @@ const LIGHT_LETTER = { chandelier: "L", ledpanel: "P", ledspot: "S", halogen: "G
 function symbol(kind, k) {
   const w = k.w / 2, d = k.d / 2, c = k.color;
   switch (kind) {
-    case "stairs": {
-      let s = `<path d="M0 ${d - 12}V${-d + 20}M-12 ${-d + 32}L0 ${-d + 14}L12 ${-d + 32}"/>`;
-      for (let y = -d + 25; y < d; y += 25) s += `<path d="M${-w} ${y}H${w}"/>`;
-      return s;
-    }
     case "manifold": {
       let s = `<path d="M${-w + 4} -3H${w - 4}M${-w + 4} 3H${w - 4}"/>`;
       for (let x = -w + 10; x < w - 4; x += 10) s += `<path d="M${x} ${-d}V${d}"/>`;
@@ -116,7 +113,7 @@ export class Editor {
   constructor(svg, ctx) {
     this.svg = svg; this.ctx = ctx;
     this.vb = { x: -200, y: -200, w: 1500, h: 1100 };
-    this.drag = null; this.preview = null; this.draft = null; this.hover = null; this.tap = null;
+    this.drag = null; this.preview = null; this.draft = null; this.hover = null; this.tap = null; this.dd = null;
     svg.addEventListener("pointerdown", (e) => this.down(e));
     svg.addEventListener("pointermove", (e) => this.move(e));
     svg.addEventListener("pointerup", (e) => this.up(e));
@@ -124,7 +121,7 @@ export class Editor {
     new ResizeObserver(() => this.applyVB()).observe(svg);
   }
   fit() {
-    const b = bounds(this.ctx.p), pad = 130;
+    const p = this.ctx.p, b = dimBounds(p, p.dims || [], bounds(p)), pad = 130;
     const w = b.x1 - b.x0 + 2 * pad, h = b.y1 - b.y0 + 2 * pad;
     const r = this.svg.clientWidth / (this.svg.clientHeight || 1) || 1.4;
     const W = Math.max(w, h * r), H = W / r;
@@ -161,6 +158,7 @@ export class Editor {
       this.drag = { type: "new", x0: this.edge(q.x, "x"), y0: this.edge(q.y, "y") };
       return;
     }
+    if (tool === "dim") { this.dimClick(q); return; }
     if (tool === "poly" && !onHandle) { this.addPoint(q); return; }
     if (tool === "door" || tool === "window" || tool === "entry") {
       const s = nearestSide(v, q.x, q.y);
@@ -219,8 +217,14 @@ export class Editor {
         this.drag = { type: "handle", r, h: t.dataset.h, x0: q.x, y0: q.y, o: { ...r } };
         return;
       }
+      if (type === "dimend") {
+        c.commit();
+        this.drag = { type, m: c.p.dims.find((x) => x.id === id), k: t.dataset.h };
+        return;
+      }
       c.select({ type, id });
       c.commit();
+      if (type === "dim") this.drag = { type, m: c.p.dims.find((x) => x.id === id) };
       if (type === "room") {
         const r = c.p.rooms.find((x) => x.id === id);
         this.drag = { type: "room", r, x0: q.x, y0: q.y, o: { x: r.x, y: r.y } };
@@ -235,6 +239,22 @@ export class Editor {
     c.select(null);
     this.drag = { type: "pan", sx: e.clientX, sy: e.clientY, vx: this.vb.x, vy: this.vb.y };
   }
+  // O'lcham: birinchi va ikkinchi nuqta, keyin chiziq turadigan joy
+  dimClick(q) {
+    const c = this.ctx, D = this.dd;
+    if (!D) { this.dd = { a: this.dimPoint(q) }; this.draw(); return; }
+    if (!D.b) {
+      const b = this.dimPoint(q, D.a);
+      if (Math.hypot(b.x - D.a.x, b.y - D.a.y) < 1) return;
+      this.dd = { a: D.a, b, m: autoMode(D.a, b), off: 0 }; this.draw(); return;
+    }
+    const m = { id: uid(), floor: c.floor, a: D.a, b: D.b, m: D.m, off: this.dimOff(D, q) };
+    this.dd = null;
+    c.commit(); c.p.dims = [...(c.p.dims || []), m]; c.select({ type: "dim", id: m.id }); c.changed();
+  }
+  dimPoint(q, from) { return snapDim(this.ctx.p, this.ctx.floor, q, Math.max(8, this.vb.w / 80), from); }
+  dimOff(m, q) { const g = dimGeo(this.ctx.p, { ...m, off: 0 }); return g ? offAt(g, q) : m.off; }
+  dimBack() { const D = this.dd; this.dd = D?.b ? { a: D.a } : null; this.draw(); }
   // Ko'pburchak chizish: har bosish bitta burchak, birinchi nuqtaga qaytish yoki Enter xonani yopadi
   addPoint(q) {
     const D = this.draft || (this.draft = []), k = this.vb.w / 60, a = this.draftSnap(q);
@@ -299,11 +319,24 @@ export class Editor {
   move(e) {
     const d = this.drag;
     if (!d) {
+      if (this.ctx.tool === "dim") {
+        const q = this.pt(e), D = this.dd;
+        if (D?.b) D.off = this.dimOff(D, q); else this.hover = this.dimPoint(q, D?.a);
+        this.draw(); return;
+      }
       if (this.ctx.tool === "poly" && this.draft) { this.hover = this.draftSnap(this.pt(e)); this.draw(); }
       return;
     }
     const q = this.pt(e);
     if (d.type === "vert") { this.moveVertex(d, q); d.moved = true; this.draw(); return; }
+    if (d.type === "dim") { d.m.off = this.dimOff(d.m, q); d.moved = true; this.draw(); return; }
+    if (d.type === "dimend") {
+      const o = dimGeo(this.ctx.p, d.m), n = { ...d.m, [d.k]: this.dimPoint(q, d.m[d.k === "a" ? "b" : "a"]) };
+      n.m = autoMode(n.a, n.b);
+      // Uch surilganda chiziqning o'zi iloji boricha joyida qoladi
+      if (o && dimGeo(this.ctx.p, n)) { n.off = this.dimOff(n, { x: o.mx, y: o.my }); Object.assign(d.m, n); }
+      d.moved = true; this.draw(); return;
+    }
     if (d.type === "pan") {
       const k = this.vb.w / this.svg.clientWidth;
       this.vb.x = d.vx - (e.clientX - d.sx) * k; this.vb.y = d.vy - (e.clientY - d.sy) * k;
@@ -410,6 +443,16 @@ export class Editor {
     const b = this.edge(v + len, axis, self);
     return b !== snap(v + len) ? b - len : a;
   }
+  // Foydalanuvchi o'lchami: chiqish chiziqlari, o'lcham chizig'i, chetida qiya chiziqcha, ustida son
+  dimLine(o, m, on) {
+    const g = dimGeo(this.ctx.p, m); if (!g) return;
+    const { a, b, p1, p2 } = g, n = (v) => v.toFixed(1), M = (q, r) => `M${n(q.x)} ${n(q.y)}L${n(r.x)} ${n(r.y)}`;
+    const ext = (q, r) => { const l = Math.hypot(r.x - q.x, r.y - q.y); return l < 1 ? "" : M(q, { x: r.x + ((r.x - q.x) / l) * 8, y: r.y + ((r.y - q.y) / l) * 8 }); };
+    const tick = (q) => `<path d="M-7 7L7 -7" transform="translate(${n(q.x)} ${n(q.y)}) rotate(${n(g.ang)})"/>`;
+    o.push(`<g class="ud ${on ? "s" : ""}" ${m.id ? `data-t="dim" data-id="${m.id}"` : ""}><path class="uh" d="${M(p1, p2)}"/><path class="ue" d="${ext(a, p1)}${ext(b, p2)}"/><path d="${M(p1, p2)}"/>${tick(p1)}${tick(p2)}` +
+      `<text transform="translate(${n(g.mx)} ${n(g.my)}) rotate(${n(g.ang)})" y="-7">${Math.round(g.len)}</text></g>`);
+    if (on) for (const [k, q] of [["a", a], ["b", b]]) o.push(`<circle data-t="dimend" data-h="${k}" data-id="${m.id}" class="hd vx" cx="${n(q.x)}" cy="${n(q.y)}" r="${Math.max(9, this.vb.w / 120)}"><title>O'lchanadigan nuqtani boshqa joyga suring</title></circle>`);
+  }
   dims(o, r) {
     const pad = this.vb.w / 40, fs = this.vb.w / 75;
     if (r.pts) {
@@ -462,8 +505,13 @@ export class Editor {
       const s = sel?.type === "item" && sel.id === i.id;
       const attr = on ? `data-t="item" data-id="${i.id}"` : "";
       const cls = `it ${on ? "" : "dim"} ${s ? "s" : ""}`;
+      if (i.kind === "stairs") {
+        const z = stairPlan(i, p), l = stairLines(z), path = (q) => "M" + q.map((a) => `${a[0].toFixed(1)} ${a[1].toFixed(1)}`).join("L");
+        o.push(`<g class="${cls}" ${attr} transform="translate(${i.x} ${i.y}) rotate(${stairTurns(i) * 90})"><title>Zina, ${z.n} pog'ona</title><polygon class="bg" points="${polyPts(z.outline)}"/><path style="opacity:.55" d="${l.treads.map(path).join("")}"/><path d="${l.arrows.map(path).join("")}"/></g>`);
+        continue;
+      }
       const hit = k.round ? 2 + k.w / 2 : 0;
-      const ang = i.kind === "stairs" ? (i.rot ? 90 : 0) : k.btype === "corner" ? cornerAngle(p, i.x, i.y) : wallAngle(p, i, k);
+      const ang = k.btype === "corner" ? cornerAngle(p, i.x, i.y) : wallAngle(p, i, k);
       o.push(`<g class="${cls}" ${attr} transform="translate(${i.x} ${i.y})${ang ? ` rotate(${ang})` : ""}"><title>${k.name}</title>` +
         (hit ? `<circle class="bg" r="${hit}"/>` : `<rect class="bg" x="${-k.w / 2}" y="${-k.d / 2}" width="${k.w}" height="${k.d}"/>`) +
         symbol(i.kind, k) + (i.hyg ? `<circle cx="${k.w / 2 + 9}" cy="${-k.d / 2 + 9}" r="6"/><path d="M${k.w / 2 + 9} ${-k.d / 2 + 15}v8"/>` : "") + (i.kind === "light" ? `<text class="lt" y="${-k.w / 2 - 6}" style="fill:var(--fg);stroke:none;font:600 15px var(--mono);text-anchor:middle">${LIGHT_LETTER[i.ltype] || ""}</text>` : "") + `</g>`);
@@ -490,6 +538,14 @@ export class Editor {
         this.dims(o, r);
       }
     }
+    if (tab === "plan") for (const m of floorDims(p, floor)) this.dimLine(o, m, sel?.type === "dim" && sel.id === m.id);
+    if (tab === "plan" && this.ctx.tool === "dim") {
+      const D = this.dd, h = this.hover, dot = (q) => o.push(`<circle class="sn" cx="${q.x}" cy="${q.y}" r="${this.vb.w / 180}"/>`);
+      if (D?.b) this.dimLine(o, D);
+      else if (D && h) this.dimLine(o, { a: D.a, b: h, m: autoMode(D.a, h), off: 0 });
+      if (D) dot(D.a);
+      if (D?.b) dot(D.b); else if (h) dot(h);
+    }
     if (this.draft && this.ctx.tool === "poly") {
       const D = this.draft, h = this.hover || D[D.length - 1], l = D[D.length - 1], fs = this.vb.w / 70, ln = Math.round(Math.hypot(h[0] - l[0], h[1] - l[1]));
       o.push(`<polygon class="pv" points="${polyPts([...D, h])}"/>`);
@@ -502,7 +558,7 @@ export class Editor {
       this.dims(o, v);
     }
     if (p.rooms.length) {
-      const y = b.y1 + 60, x = b.x0 - 60;
+      const e = tab === "plan" ? dimBounds(p, floorDims(p, floor), b) : b, y = e.y1 + 60, x = e.x0 - 60;
       o.push(`<line class="dm" x1="${b.x0}" x2="${b.x1}" y1="${y}" y2="${y}"/><text class="dt" x="${(b.x0 + b.x1) / 2}" y="${y - 10}">${b.x1 - b.x0}</text>`);
       o.push(`<line class="dm" y1="${b.y0}" y2="${b.y1}" x1="${x}" x2="${x}"/><text class="dt" transform="rotate(-90 ${x - 10} ${(b.y0 + b.y1) / 2})" x="${x - 10}" y="${(b.y0 + b.y1) / 2}">${b.y1 - b.y0}</text>`);
     }

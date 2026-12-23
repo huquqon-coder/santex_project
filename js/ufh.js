@@ -1,6 +1,7 @@
 // Iliq pol: issiqlik berishi, quvur uzunligi va konturlar. Qiymatlar taxminiy, quvur PEX 16×2.
 import { kindOf } from "./model.js";
 import { fv, nearestWall } from "./geometry.js";
+import { stairRects } from "./stairs.js";
 import { clampInto, roomArea, scan } from "./shape.js";
 
 // Ostiga iliq pol yotqizilmaydigan jihozlar: vanna, dush poddoni, unitaz, kir mashinasi va boshqalar
@@ -11,8 +12,7 @@ const GAP = 5; // jihoz chetidan quvurgacha, sm
 export function footprint(p, i) {
   const k = kindOf(i);
   let w = k.w, d = k.d;
-  if (i.kind === "stairs") { if (i.rot) [w, d] = [d, w]; }
-  else if (k.btype !== "corner") {
+  if (k.btype !== "corner") {
     const n = nearestWall(p, i.x, i.y);
     if (n.d !== undefined && n.d <= Math.max(w, d) / 2 + 40 && Math.abs(n.ix) > 0.7) [w, d] = [d, w];
   }
@@ -20,7 +20,7 @@ export function footprint(p, i) {
 }
 export function ufhBlocks(p, r) {
   const f = r.floor || 0, v = fv(p, f);
-  return v.items.filter((i) => FIXED.has(i.kind) && (i.kind !== "stairs" || (i.floor || 0) === f)).map((i) => footprint(v, i))
+  return v.items.filter((i) => FIXED.has(i.kind) && (i.kind !== "stairs" || (i.floor || 0) === f)).flatMap((i) => (i.kind === "stairs" ? stairRects(i, p) : [footprint(v, i)]))
     .map((b) => ({ x0: Math.max(r.x, b.x - GAP), y0: Math.max(r.y, b.y - GAP), x1: Math.min(r.x + r.w, b.x + b.w + GAP), y1: Math.min(r.y + r.d, b.y + b.d + GAP) }))
     .filter((b) => b.x1 > b.x0 && b.y1 > b.y0);
 }

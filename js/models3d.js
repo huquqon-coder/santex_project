@@ -377,19 +377,51 @@ export function windowFrame(w, h, depthOut = 0.15) {
   return g;
 }
 
-// Zina: oldidan orqaga ko'tariladi, panjarasi bilan
-export function stairs(w, d, rise) {
-  const g = G(), n = Math.max(3, Math.round(rise / 0.18)), tread = d / n, r = rise / n;
+// Bitta marsh: oldidan orqaga (-z) ko'tariladi, boshi z = 0 da. k: birinchi pog'ona raqami, r: pog'ona balandligi
+function flight(w, tread, n, k, r, rails) {
+  const g = G(), base = (k - 1) * r, d = n * tread, h = n * r;
   for (let i = 0; i < n; i++) {
-    const z = d / 2 - (i + 0.5) * tread;
-    B(g, w, 0.04, tread + 0.02, M.wood, 0, (i + 1) * r - 0.04, z);
-    B(g, w - 0.04, r - 0.04, 0.02, M.woodDark, 0, i * r, z + tread / 2);
-    if (i % 3 === 0) C(g, 0.012, 0.9, M.woodDark, w / 2 - 0.03, (i + 1) * r + 0.45, z);
+    const z = -(i + 0.5) * tread, y = base + (i + 1) * r;
+    B(g, w, 0.04, tread + 0.02, M.wood, 0, y - 0.04, z);
+    B(g, w - 0.04, r - 0.04, 0.02, M.woodDark, 0, y - r, z + tread / 2);
+    if (i % 3 === 0) for (const s of rails) C(g, 0.012, 0.9, M.woodDark, s * (w / 2 - 0.03), y + 0.45, z);
   }
-  line(g, [V3(w / 2 - 0.03, 0.9 + r, d / 2 - tread / 2), V3(w / 2 - 0.03, rise + 0.9, -d / 2 + tread / 2)], 0.02, M.wood);
+  for (const s of rails) line(g, [V3(s * (w / 2 - 0.03), base + 0.9 + r, -tread / 2), V3(s * (w / 2 - 0.03), base + h + 0.9, -d + tread / 2)], 0.02, M.wood);
   for (const x of [-w / 2 + 0.03, w / 2 - 0.03]) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.2, Math.hypot(rise, d)), M.woodDark);
-    m.position.set(x, rise / 2, 0); m.rotation.x = Math.atan2(rise, d); g.add(m);
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.2, Math.hypot(h, d)), M.woodDark);
+    m.position.set(x, base + h / 2, -d / 2); m.rotation.x = Math.atan2(h, d); g.add(m);
+  }
+  return g;
+}
+// Zina: plan - stairs.js dagi stairPlan natijasi (sm), marshlar va maydonchalardan yig'iladi
+export function stairs(plan) {
+  const g = G(), c = 0.01, r = (plan.rise * c) / plan.n;
+  for (const q of plan.runs) {
+    const f = flight((q.dx ? q.y1 - q.y0 : q.x1 - q.x0) * c, plan.st * c, q.n, q.k, r, plan.type === "straight" ? [1] : [-1, 1]);
+    const x = q.dx ? (q.dx > 0 ? q.x0 : q.x1) : (q.x0 + q.x1) / 2, z = q.dy ? (q.dy > 0 ? q.y0 : q.y1) : (q.y0 + q.y1) / 2;
+    f.position.set(x * c, 0, z * c); f.rotation.y = Math.atan2(-q.dx, -q.dy); g.add(f);
+  }
+  for (const q of plan.pads) {
+    const y = q.k * r, w = (q.x1 - q.x0) * c, d = (q.y1 - q.y0) * c;
+    B(g, w, 0.1, d, M.wood, ((q.x0 + q.x1) / 2) * c, y - 0.1, ((q.y0 + q.y1) / 2) * c);
+    for (const x of [q.x0 + 4, q.x1 - 4]) for (const z of [q.y0 + 4, q.y1 - 4]) B(g, 0.07, y - 0.1, 0.07, M.woodDark, x * c, 0, z * c);
+    // Panjara maydonchaning marsh tegmagan chetlariga qo'yiladi
+    const near = (a, b) => Math.abs(a - b) < 0.5;
+    for (const [hor, at, a, b, sg] of [[1, q.y0, q.x0, q.x1, 1], [1, q.y1, q.x0, q.x1, -1], [0, q.x0, q.y0, q.y1, 1], [0, q.x1, q.y0, q.y1, -1]]) {
+      let free = [[a, b]];
+      for (const u of plan.runs) {
+        if (!(hor ? near(u.y0, at) || near(u.y1, at) : near(u.x0, at) || near(u.x1, at))) continue;
+        const [s, e] = hor ? [u.x0, u.x1] : [u.y0, u.y1];
+        free = free.flatMap(([p0, p1]) => (e <= p0 || s >= p1 ? [[p0, p1]] : [[p0, s], [e, p1]]));
+      }
+      for (const [s, e] of free) {
+        if (e - s < 20) continue;
+        const P = (t, h) => (hor ? V3(t * c, y + h, (at + 3 * sg) * c) : V3((at + 3 * sg) * c, y + h, t * c));
+        line(g, [P(s + 3, 0.9), P(e - 3, 0.9)], 0.02, M.wood);
+        const cnt = Math.max(1, Math.round((e - s) / 40));
+        for (let t = 0; t <= cnt; t++) { const v = P(s + 3 + ((e - s - 6) * t) / cnt, 0.45); C(g, 0.012, 0.9, M.woodDark, v.x, v.y, v.z); }
+      }
+    }
   }
   return g;
 }

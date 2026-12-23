@@ -2,6 +2,8 @@
 // PDF da uy rejasi o'lchamlari bilan, uyning va xonalarning 3D ko'rinishlari ham bo'ladi.
 import { ROOM_TYPES, WALL_MATERIALS } from "./model.js";
 import { bounds, columnRects, floorList, fv, openingRect } from "./geometry.js";
+import { dimBounds, dimGeo, floorDims } from "./dims.js";
+import { stairAt, stairLines, stairPlan } from "./stairs.js";
 import { labelPoint, outline, roomArea, sideKeys, sideOf } from "./shape.js";
 import { VAR_ROWS, systemSummary, variantSummary } from "./report.js";
 
@@ -203,11 +205,13 @@ const MASSHTAB = [25, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500];
 // Rejani PDF ga vektor bo'lib chizadi: devorlar, eshik va derazalar, xona nomlari va o'lcham zanjirlari.
 // Masshtab standart qatordan, chizma maydonga sig'adigan eng kattasi tanlanadi. Qaytaradi: masshtab maxraji
 function drawPlan(ops, p, f, bx, by, bw, bh, { dark, muted }) {
-  const v = fv(p, f), b = bounds(v), t = v.wallT, pad = 54;
-  const N = MASSHTAB.find((n) => (b.x1 - b.x0) * (28.3465 / n) <= bw - 2 * pad && (b.y1 - b.y0) * (28.3465 / n) <= bh - 2 * pad) || 500;
+  const v = fv(p, f), b = bounds(v), t = v.wallT, pad = 54, own = floorDims(p, f);
+  // e: tashqariga chiqarilgan qo'lda qo'yilgan o'lchamlar bilan birga chegara
+  const e = dimBounds(v, own, b);
+  const N = MASSHTAB.find((n) => (e.x1 - e.x0) * (28.3465 / n) <= bw - 2 * pad && (e.y1 - e.y0) * (28.3465 / n) <= bh - 2 * pad) || 500;
   const s = 28.3465 / N;
-  const ox = bx + (bw - (b.x1 - b.x0) * s) / 2 + pad / 3, top = by + bh - (bh - (b.y1 - b.y0) * s) / 2 + pad / 3;
-  const X = (x) => ox + (x - b.x0) * s, Y = (y) => top - (y - b.y0) * s, f2 = (n) => n.toFixed(2);
+  const ox = bx + (bw - (e.x1 - e.x0) * s) / 2 + pad / 3, top = by + bh - (bh - (e.y1 - e.y0) * s) / 2 + pad / 3;
+  const X = (x) => ox + (x - e.x0) * s, Y = (y) => top - (y - e.y0) * s, f2 = (n) => n.toFixed(2);
   const fill = (x, y, w, h, c) => ops.push(`${c} rg ${f2(X(x))} ${f2(Y(y + h))} ${f2(w * s)} ${f2(h * s)} re f`);
   const stroke = (pts, c, w = 0.6) => ops.push(`${c} RG ${w} w ` + pts.map(([x, y], i) => `${f2(X(x))} ${f2(Y(y))} ${i ? "l" : "m"}`).join(" ") + " S");
   const txt = (s0, x, y, size, font = "F1", c = dark, rot = false) => {
@@ -220,6 +224,14 @@ function drawPlan(ops, p, f, bx, by, bw, bh, { dark, muted }) {
   const path = (pts) => pts.map(([x, y], i) => `${f2(X(x))} ${f2(Y(y))} ${i ? "l" : "m"}`).join(" ") + " h";
   for (const r of v.rooms) if (r.pts) ops.push(`0.45 0.50 0.53 rg 0.45 0.50 0.53 RG 3 M ${f2(2 * t * s)} w ${path(outline(r).poly)} B`); else fill(r.x - t, r.y - t, r.w + 2 * t, r.d + 2 * t, "0.45 0.50 0.53");
   for (const r of v.rooms) if (r.pts) ops.push(`${ROOM_TYPES[r.type].heated ? "1 1 1" : "0.90 0.91 0.91"} rg ${path(outline(r).poly)} f`); else fill(r.x, r.y, r.w, r.d, ROOM_TYPES[r.type].heated ? "1 1 1" : "0.90 0.91 0.91");
+  // Zina: pog'onalari va ko'tarilish yo'nalishi
+  for (const i of v.items.filter((q) => q.kind === "stairs")) {
+    const z = stairPlan(i, p), l = stairLines(z), at = stairAt(i);
+    ops.push(`0.96 0.94 0.91 rg ${path(z.outline.map(at))} f`);
+    stroke([...z.outline, z.outline[0]].map(at), muted, 0.5);
+    for (const q of l.treads) stroke(q.map(at), muted, 0.3);
+    for (const q of l.arrows) stroke(q.map(at), dark, 0.6);
+  }
   // Eshik va derazalar
   for (const o of v.openings) {
     const z = openingRect(v, o), r = v.rooms.find((q) => q.id === o.room);
@@ -282,18 +294,28 @@ function drawPlan(ops, p, f, bx, by, bw, bh, { dark, muted }) {
     if (r.w * s > 70 && r.d * s > 50) dimH(r.x, r.x + r.w, r.y + 18 / s, String(r.w), muted);
     if (r.d * s > 70 && r.w * s > 50) dimV(r.y, r.y + r.d, r.x + 18 / s, String(r.d), muted);
   }
+  // Foydalanuvchi qo'ygan o'lchamlar
+  for (const m of own) {
+    const g = dimGeo(v, m); if (!g) continue;
+    const { a, b: c, p1, p2 } = g, th = (-g.ang * Math.PI) / 180, co = Math.cos(th), si = Math.sin(th);
+    stroke([[a.x, a.y], [p1.x, p1.y]], muted, 0.3); stroke([[c.x, c.y], [p2.x, p2.y]], muted, 0.3);
+    stroke([[p1.x, p1.y], [p2.x, p2.y]], dark, 0.5);
+    for (const q of [p1, p2]) { const kx = 2.5 * (co - si), ky = 2.5 * (si + co); ops.push(`${dark} RG 0.6 w ${f2(X(q.x) - kx)} ${f2(Y(q.y) - ky)} m ${f2(X(q.x) + kx)} ${f2(Y(q.y) + ky)} l S`); }
+    const lab = String(Math.round(g.len)), w = width(lab, 6.5, true) / 2;
+    ops.push(`BT ${dark} rg /F2 6.5 Tf ${co.toFixed(4)} ${si.toFixed(4)} ${(-si).toFixed(4)} ${co.toFixed(4)} ${f2(X(g.mx) - si * 2.5 - co * w)} ${f2(Y(g.my) + co * 2.5 - si * w)} Tm ${pdfStr(lab)} Tj ET`);
+  }
   // Tashqi o'lcham zanjirlari: pastda va chapda devor va xonalar bo'yicha, tashqarisida umumiy o'lcham
   // Zanjirga faqat shu fasadga tegib turgan xonalar kiradi
   const bottom = v.rooms.filter((r) => Math.abs(r.y + r.d + t - b.y1) < 1), left = v.rooms.filter((r) => Math.abs(r.x - t - b.x0) < 1);
   const xs = [...new Set(bottom.flatMap((r) => [r.x - t, r.x, r.x + r.w, r.x + r.w + t]))].sort((a, c) => a - c);
   const ys = [...new Set(left.flatMap((r) => [r.y - t, r.y, r.y + r.d, r.y + r.d + t]))].sort((a, c) => a - c);
-  const yb = b.y1 + 22 / s, xl = b.x0 - 22 / s;
+  const yb = e.y1 + 22 / s, xl = e.x0 - 22 / s;
   for (let i = 1; i < xs.length; i++) if (xs[i] - xs[i - 1] >= 5) dimH(xs[i - 1], xs[i], yb, String(Math.round(xs[i] - xs[i - 1])));
   for (let i = 1; i < ys.length; i++) if (ys[i] - ys[i - 1] >= 5) dimV(ys[i - 1], ys[i], xl, String(Math.round(ys[i] - ys[i - 1])));
   dimH(b.x0, b.x1, yb + 18 / s, String(b.x1 - b.x0));
   dimV(b.y0, b.y1, xl - 18 / s, String(b.y1 - b.y0));
   // Shimol belgisi
-  const nx = X(b.x1) + 26, ny = Y(b.y0) - 6;
+  const nx = X(e.x1) + 26, ny = Y(e.y0) - 6;
   ops.push(`${dark} rg ${f2(nx)} ${f2(ny)} m ${f2(nx - 5)} ${f2(ny - 14)} l ${f2(nx + 5)} ${f2(ny - 14)} l f`);
   ops.push(`BT ${dark} rg /F2 8 Tf ${f2(nx - 3)} ${f2(ny + 4)} Td (N) Tj ET`);
   return N;
