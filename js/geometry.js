@@ -27,15 +27,74 @@ export function coverage(p, r, f) {
 export const inRoom = (r, x, y) => x > r.x && x < r.x + r.w && y > r.y && y < r.y + r.d;
 export const roomAt = (p, x, y) => p.rooms.find((r) => inRoom(r, x, y)) || null;
 
-// Jihozga eng yaqin devor: 3D da jihoz shu devorga orqa o'girib turadi
+// Devor ortidagi qo'shni xona
+export function neighbour(p, r, side, off) {
+  const s = sideInfo(r, side), [x, y] = s.at(off), d = p.wallT + 8;
+  return roomAt(p, x + s.nx * d, y + s.ny * d);
+}
+// Shu joydagi qo'shni xona bilan umumiy devor oralig'i: [boshi, oxiri], xona devori bo'ylab
+export function sharedSpan(p, r, side, off) {
+  const n = neighbour(p, r, side, off);
+  if (!n) return null;
+  const h = side === "n" || side === "s";
+  return h ? [Math.max(0, n.x - r.x), Math.min(r.w, n.x + n.w - r.x)] : [Math.max(0, n.y - r.y), Math.min(r.d, n.y + n.d - r.y)];
+}
+// Rigellar xona o'lchami, shift balandligi va umumiy devorga moslashtiriladi
+export function fitBeams(p) {
+  for (const o of p.openings) {
+    if (o.kind !== "beam") continue;
+    o.h = p.h - (o.bh ?? 40);
+    const r = p.rooms.find((q) => q.id === o.room);
+    const sp = r && sharedSpan(fv(p, floorOf(r)), r, o.side, o.off);
+    if (!sp) continue;
+    const len = sp[1] - sp[0];
+    if (o.full || o.w >= len) { o.w = len; o.off = (sp[0] + sp[1]) / 2; }
+    else o.off = Math.max(sp[0] + o.w / 2, Math.min(sp[1] - o.w / 2, o.off));
+  }
+}
+// Rigel ostidagi ustunlar: kiritilmagan bo'lsa har 6 m oraliqqa bittadan. Kvadrat, tomoni devor qalinligicha
+export const beamCols = (o) => o.cols ?? Math.max(0, Math.ceil(o.w / 600) - 1);
+export function columnRects(p, o) {
+  const q = openingRect(p, o), n = beamCols(o), t = p.wallT;
+  if (!q) return [];
+  return Array.from({ length: n }, (_, i) => {
+    const u = (o.w * (i + 1)) / (n + 1) - t / 2;
+    return q.axis === "h" ? { x: q.x + u, y: q.y, w: t, d: t } : { x: q.x, y: q.y + u, w: t, d: t };
+  });
+}
+// Xona devorining shu nuqtasida rigel bormi (devor yo'q). Rigel qaysi xonaga yozilganidan qat'i nazar
+export function onBeam(p, r, side, off) {
+  const s = sideInfo(r, side), [ax, ay] = s.at(off), x = ax + (s.nx * p.wallT) / 2, y = ay + (s.ny * p.wallT) / 2;
+  return p.openings.some((o) => {
+    if (o.kind !== "beam") return false;
+    const q = openingRect(p, o);
+    return q && x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.d;
+  });
+}
+// Rigel orqali ochiq tutashgan isitiladigan xonalar: havosi umumiy. Xona id -> guruhdagi xonalar
+export function openGroups(p) {
+  const map = new Map(p.rooms.map((r) => [r.id, [r]]));
+  for (const o of p.openings) {
+    if (o.kind !== "beam") continue;
+    const r = p.rooms.find((q) => q.id === o.room), n = r && neighbour(p, r, o.side, o.off);
+    if (!n || !ROOM_TYPES[r.type].heated || !ROOM_TYPES[n.type].heated) continue;
+    const a = map.get(r.id), b = map.get(n.id);
+    if (a === b) continue;
+    const g = [...a, ...b];
+    for (const q of g) map.set(q.id, g);
+  }
+  return map;
+}
+
+// Jihozga eng yaqin devor: 3D da jihoz shu devorga orqa o'girib turadi. Rigel ochgan joy devor hisoblanmaydi
 export function nearestWall(p, x, y) {
   const r = roomAt(p, x, y);
   if (!r) return { x, y, ix: 0, iz: 1 };
   const opts = [
-    { d: y - r.y, x, y: r.y, ix: 0, iz: 1 }, { d: r.y + r.d - y, x, y: r.y + r.d, ix: 0, iz: -1 },
-    { d: x - r.x, x: r.x, y, ix: 1, iz: 0 }, { d: r.x + r.w - x, x: r.x + r.w, y, ix: -1, iz: 0 },
-  ];
-  return opts.sort((a, b) => a.d - b.d)[0];
+    { d: y - r.y, x, y: r.y, ix: 0, iz: 1, s: "n", o: x - r.x }, { d: r.y + r.d - y, x, y: r.y + r.d, ix: 0, iz: -1, s: "s", o: x - r.x },
+    { d: x - r.x, x: r.x, y, ix: 1, iz: 0, s: "w", o: y - r.y }, { d: r.x + r.w - x, x: r.x + r.w, y, ix: -1, iz: 0, s: "e", o: y - r.y },
+  ].sort((a, b) => a.d - b.d);
+  return opts.find((w) => !onBeam(p, r, w.s, w.o)) || opts[0];
 }
 
 // Burchak vanna uchun burilish, gradus: vannaning orqa (yuqori) va chap tomoni eng yaqin ikki devorga tegadi

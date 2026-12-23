@@ -1,7 +1,7 @@
 // Elektr tarmog'i: guruhlar, avtomat va kabel tanlash, korobkali yoki shleyf montaj.
 // Korobkali usulda har bir xona alohida guruh: shchitdan xona korobkasiga bitta kabel, korobkadan har bir nuqtaga alohida kabel.
 import { LIGHT_TYPES, ROOM_TYPES } from "./model.js";
-import { floorList, floorOf, fv, roomAt } from "./geometry.js";
+import { floorList, floorOf, fv, onBeam, roomAt } from "./geometry.js";
 import { buildGrid, multiFloor, routeTree } from "./route.js";
 
 const WATT = { socket: 200, power: 2000, switch: 0 };
@@ -22,7 +22,7 @@ export const CABLE_SPECS = ["2×1.5", "2×2.5", "2×4", "2×6", "2×10", "2×16"
 const AMP = { cu: { 1.5: 19, 2.5: 27, 4: 38, 6: 46, 10: 70, 16: 85 }, al: { 1.5: 14, 2.5: 21, 4: 29, 6: 38, 10: 55, 16: 70 } };
 export const METALS ={ cu: { name: "Mis", rho: 0.0175, cable: "VVGng" }, al: { name: "Alyuminiy", rho: 0.028, cable: "AVVGng" } };
 const V = 220, MAX_SOCKETS = 6;
-const GRID = { door: 3, wall: 2, outside: 4 };
+const GRID = { door: 3, wall: 2, outside: 4, beam: 1.5 };
 
 function buildGroups(v, f, many) {
   const suffix = many ? `, ${f + 1}-qavat` : "";
@@ -47,10 +47,12 @@ function buildGroups(v, f, many) {
 }
 
 // Korobka joyi: nuqtalar markaziga eng yaqin devor bo'yida, shift ostida
-function autoBoxSpot(r, pts) {
+function autoBoxSpot(v, r, pts) {
   const cx = pts.reduce((a, q) => a + q.x, 0) / pts.length, cy = pts.reduce((a, q) => a + q.y, 0) / pts.length;
-  const opts = [[cx, r.y + 15, cy - r.y], [cx, r.y + r.d - 15, r.y + r.d - cy], [r.x + 15, cy, cx - r.x], [r.x + r.w - 15, cy, r.x + r.w - cx]];
-  const [x, y] = opts.sort((a, b) => a[2] - b[2])[0];
+  const opts = [[cx, r.y + 15, cy - r.y, "n", cx - r.x], [cx, r.y + r.d - 15, r.y + r.d - cy, "s", cx - r.x], [r.x + 15, cy, cx - r.x, "w", cy - r.y], [r.x + r.w - 15, cy, r.x + r.w - cx, "e", cy - r.y]]
+    .sort((a, b) => a[2] - b[2]);
+  // Rigel ochgan tomonda devor yo'q, korobka u yerga qo'yilmaydi
+  const [x, y] = opts.find((o) => !onBeam(v, r, o[3], o[4])) || opts[0];
   return { x, y };
 }
 
@@ -95,7 +97,7 @@ function wireRoom(p, g, panel, grids, cache, boxes, ctl, labels, cab) {
   let targets;
   if (g.room) {
     const manual = v.items.find((i) => i.kind === "jbox" && roomAt(v, i.x, i.y) === g.room);
-    const spot = manual || autoBoxSpot(g.room, g.items);
+    const spot = manual || autoBoxSpot(v, g.room, g.items);
     const conns = [{ label: "Kirish", name: "Shchitdan keladigan kabel", spec: cab.feed, wires: cores(cab.feed, ["L", "N"]) }];
     for (const q of g.items) {
       const t = routeTree(grid, spot, [{ x: q.x, y: q.y }]);

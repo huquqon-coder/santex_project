@@ -1,7 +1,7 @@
 // Hisobni Projecty brendi bilan Excel (.xlsx) va PDF fayl qilib yuklab beradi. Tashqi kutubxonasiz.
 // PDF da uy rejasi o'lchamlari bilan, uyning va xonalarning 3D ko'rinishlari ham bo'ladi.
 import { ROOM_TYPES, WALL_MATERIALS } from "./model.js";
-import { bounds, floorList, fv, openingRect } from "./geometry.js";
+import { bounds, columnRects, floorList, fv, openingRect } from "./geometry.js";
 import { VAR_ROWS, systemSummary, variantSummary } from "./report.js";
 
 export const BRAND = { name: "Projecty", tagline: "Uy loyihasi va muhandislik tizimlari", site: "santex-project.netlify.app", color: "9C5219", dark: "172126" };
@@ -225,6 +225,15 @@ function drawPlan(ops, p, f, bx, by, bw, bh, { dark, muted }) {
     if (o.kind === "window") {
       fill(z.x, z.y, z.w, z.d, "0.66 0.84 0.92");
       stroke(z.axis === "h" ? [[z.x, z.y + z.d / 2], [z.x + z.w, z.y + z.d / 2]] : [[z.x + z.w / 2, z.y], [z.x + z.w / 2, z.y + z.d]], dark, 0.5);
+      continue;
+    }
+    if (o.kind === "beam") {
+      // Rigel: devor o'rni ochiq, to'sin chetlari uzuq chiziq, ustunlar to'q rangda
+      fill(z.x, z.y, z.w, z.d, "1 1 1");
+      ops.push("[3 2] 0 d");
+      for (const k of [0, 1]) stroke(z.axis === "h" ? [[z.x, z.y + k * z.d], [z.x + z.w, z.y + k * z.d]] : [[z.x + k * z.w, z.y], [z.x + k * z.w, z.y + z.d]], dark, 0.5);
+      ops.push("[] 0 d");
+      for (const c of columnRects(v, o)) fill(c.x, c.y, c.w, c.d, dark);
       continue;
     }
     fill(z.x, z.y, z.w, z.d, o.kind === "entry" ? "0.96 0.90 0.85" : "1 1 1");

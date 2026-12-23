@@ -1,16 +1,51 @@
 // Quvur va kabellarni to'r bo'ylab yo'naltirish. Devor yonidan yuradi, devorni kamroq teshadi.
-import { bounds, floorList, floorOf, fv, inRoom, openingRect } from "./geometry.js";
+import { bounds, floorList, floorOf, fv, inRoom, nearestWall, openGroups, openingRect, roomAt, sharedSpan } from "./geometry.js";
 
 const SIZE = 20;
 
-export function buildGrid(p, { door = 30, wall = 4, outside = 3 } = {}) {
+// Rigel ostidagi joy; endA va endB: shu uchida yon devor bor, quvur uning bo'ylab o'ta oladi
+const BEAM_EDGE = 30;
+function beamZone(p, o) {
+  const q = openingRect(p, o), r = p.rooms.find((x) => x.id === o.room), sp = r && sharedSpan(p, r, o.side, o.off);
+  if (!q) return null;
+  return {
+    x: q.x, y: q.y, axis: q.axis, len: o.w, t: p.wallT,
+    endA: !!sp && o.off - o.w / 2 - sp[0] < 5, endB: !!sp && sp[1] - o.off - o.w / 2 < 5,
+  };
+}
+// Quvur rigel ostidagi ochiq joyni o'rtasidan kesib o'tadimi yoki ochiq xona o'rtasidan, odam yuradigan joydan boradimi
+export function crossesBeam(p, segs) {
+  const zones = p.openings.filter((o) => o.kind === "beam").map((o) => beamZone(p, o)).filter(Boolean);
+  const groups = openGroups(p);
+  // Devordan 60 sm dan uzoqda yotgan qism 1 m dan oshsa, quvur ochiq pol ustida
+  let far = 0;
+  for (const s of segs) for (let i = 1; i < s.pts.length; i++) {
+    const [a, b] = [s.pts[i - 1], s.pts[i]], n = Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / 20);
+    for (let k = 0; k < n; k++) {
+      const x = a[0] + ((b[0] - a[0]) * (k + 0.5)) / n, y = a[1] + ((b[1] - a[1]) * (k + 0.5)) / n, r = roomAt(p, x, y);
+      if (r && groups.get(r.id).length > 1 && nearestWall(p, x, y).d > 60) far += 20;
+    }
+  }
+  if (far > 100) return true;
+  return zones.some((z) => segs.some((s) => s.pts.some((b, i) => {
+    if (!i) return false;
+    const a = s.pts[i - 1], k = z.axis === "h" ? 0 : 1, base = k ? [z.y, z.x] : [z.x, z.y];
+    const u = [a[k] - base[0], b[k] - base[0]].sort((m, n) => m - n), v = [a[1 - k] - base[1], b[1 - k] - base[1]].sort((m, n) => m - n);
+    return v[0] < z.t / 2 && v[1] > z.t / 2 && u[1] > (z.endA ? BEAM_EDGE : 0) && u[0] < z.len - (z.endB ? BEAM_EDGE : 0);
+  })));
+}
+
+export function buildGrid(p, { door = 30, wall = 4, outside = 3, beam = door, open = 0 } = {}) {
   const b = { ...bounds(p) };
   // Uydan tashqaridagi jihozlar (bochka, chiqish) ham to'r ichida bo'lsin
   for (const i of p.items) { b.x0 = Math.min(b.x0, i.x); b.x1 = Math.max(b.x1, i.x); b.y0 = Math.min(b.y0, i.y); b.y1 = Math.max(b.y1, i.y); }
   const x0 = b.x0 - 200, y0 = b.y0 - 200;
   const nx = Math.ceil((b.x1 - b.x0 + 400) / SIZE), ny = Math.ceil((b.y1 - b.y0 + 400) / SIZE);
   const cost = new Float32Array(nx * ny);
-  const rects = p.openings.map((o) => ({ o, q: openingRect(p, o) })).filter((e) => e.q);
+  const rects = p.openings.filter((o) => o.kind !== "beam").map((o) => ({ o, q: openingRect(p, o) })).filter((e) => e.q);
+  const beams = p.openings.filter((o) => o.kind === "beam").map((o) => beamZone(p, o)).filter(Boolean);
+  // open: rigel bilan ochilgan xonalar o'rtasidan (yurish joyidan) o'tish narxi, quvur devor bo'ylab aylanib o'tishi uchun
+  const openRooms = new Set(open ? [...openGroups(p)].filter(([, g]) => g.length > 1).map(([id]) => id) : []);
   for (let j = 0; j < ny; j++) {
     const y = y0 + (j + 0.5) * SIZE;
     for (let i = 0; i < nx; i++) {
@@ -19,7 +54,7 @@ export function buildGrid(p, { door = 30, wall = 4, outside = 3 } = {}) {
       let c;
       if (r) {
         const edge = Math.min(x - r.x, r.x + r.w - x, y - r.y, r.y + r.d - y);
-        c = edge < 35 ? 0.7 : 1.1;
+        c = edge < 35 ? 0.7 : openRooms.has(r.id) ? open : 1.1;
       } else {
         const inWall = p.rooms.some((q) => x > q.x - p.wallT && x < q.x + q.w + p.wallT && y > q.y - p.wallT && y < q.y + q.d + p.wallT);
         c = inWall ? wall : outside;
@@ -28,6 +63,14 @@ export function buildGrid(p, { door = 30, wall = 4, outside = 3 } = {}) {
         if (x > q.x - 20 && x < q.x + q.w + 20 && y > q.y - 20 && y < q.y + q.d + 20) {
           if (o.kind !== "window") c = Math.max(c, door);
         }
+      }
+      // Rigel ostida devor yo'q: quvur o'rtadan emas, yon devor bo'ylab, ochiq joyning chetidan o'tadi
+      for (const z of beams) {
+        const [u, v] = z.axis === "h" ? [x - z.x, y - z.y] : [y - z.y, x - z.x];
+        if (u < 0 || u > z.len || v < -40 || v > z.t + 40) continue;
+        if ((z.endA && u < BEAM_EDGE) || (z.endB && z.len - u < BEAM_EDGE)) { if (v > -20 && v < z.t + 20) c = Math.min(beam, 0.9); }
+        else if (v > -20 && v < z.t + 20) c = beam;
+        else c = Math.max(c, Math.min(beam, open || 2.5));
       }
       cost[j * nx + i] = c;
     }

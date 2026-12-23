@@ -1,7 +1,7 @@
 // Issiqlik yo'qotish, radiator tanlash, quvur yo'li va o'zi aylanish tekshiruvi.
 import { ROOM_TYPES, WALL_MATERIALS } from "./model.js";
-import { SIDES, coverage, extLength, floorList, floorOf, fv, isExterior, sideInfo, openingRect } from "./geometry.js";
-import { buildGrid, multiFloor, riserPoint, routeTree, segLen } from "./route.js";
+import { SIDES, coverage, extLength, floorList, floorOf, fv, isExterior, neighbour, onBeam, openGroups, sideInfo, openingRect } from "./geometry.js";
+import { buildGrid, crossesBeam, multiFloor, riserPoint, routeTree, segLen } from "./route.js";
 import { MAX_LOOP, entryPoint, meander, ufhRoom } from "./ufh.js";
 import { RAD_KINDS, sizeRad, unitMax } from "./radiators.js";
 import { treeFittings } from "./fittings.js";
@@ -28,9 +28,9 @@ function fric(gLh, idMm) {
   return (f / d) * 975 * v * v / 2;
 }
 
-function roomLoss(all, r, wallU) {
+function roomLoss(all, r, wallU, ti) {
   const p = fv(all, floorOf(r)), f = floorOf(r);
-  const t = ROOM_TYPES[r.type];
+  const t = { ...ROOM_TYPES[r.type], ti };
   const A = (r.w * r.d) / 1e4, h = p.h / 100, dT = t.ti - p.tout;
   // Ustida isitiladigan qavat bo'lsa shiftdan, ostida bo'lsa poldan issiqlik yo'qolmaydi
   const openTop = f + 1 < (all.floors || 1) ? 1 - coverage(all, r, f + 1) : 1;
@@ -38,7 +38,7 @@ function roomLoss(all, r, wallU) {
   const ops = p.openings.filter((o) => o.room === r.id || adjacent(p, o, r));
   let Awin = 0, Adoor = 0;
   for (const o of ops) {
-    if (o.room !== r.id || !isExterior(p, r, o.side, o.off) || o.kind === "door") continue;
+    if (o.room !== r.id || !isExterior(p, r, o.side, o.off) || o.kind === "door" || o.kind === "beam") continue;
     const a = (o.w * o.h) / 1e4;
     if (o.kind === "window") Awin += a; else Adoor += a;
   }
@@ -92,23 +92,43 @@ export function computeHeating(p) {
   const rooms = [], rads = [];
   const warnings = [];
 
-  for (const r of p.rooms) {
-    const t = ROOM_TYPES[r.type], f = floorOf(r);
-    if (!t.heated || f >= (p.floors || 1)) continue;
-    const l = roomLoss(p, r, wallU);
-    for (const k in totals) totals[k] += l.parts[k];
-    const dTm = tm - t.ti;
+  // Rigel bilan ochiq tutashgan xonalar: havosi umumiy, shuning uchun harorati bir xil (eng issig'i bo'yicha)
+  const views = new Map(floorList(p).map((f) => [f, fv(p, f)])), groups = new Map();
+  for (const v of views.values()) for (const [id, g] of openGroups(v)) groups.set(id, g);
+  const pre = p.rooms.filter((r) => ROOM_TYPES[r.type].heated && floorOf(r) < (p.floors || 1)).map((r) => {
+    const f = floorOf(r), g = groups.get(r.id), ti = Math.max(...g.map((q) => ROOM_TYPES[q.type].ti));
+    const l = roomLoss(p, r, wallU, ti);
     // Iliq pol bo'lsa, yetmagan qismini radiator beradi
-    const uf = r.ufh ? ufhRoom(r, p, t.ti) : null;
-    const rest = uf ? Math.max(0, l.Q - uf.power) : l.Q;
+    const uf = r.ufh ? ufhRoom(r, p, ti) : null;
+    const own = (p.radiators || []).filter((q) => q.room === r.id);
+    const spots = p.noRads || r.radManual ? [] : radiatorSpots(views.get(f), r);
+    return { r, f, g, ti, l, uf, own, spots, rest: uf ? Math.max(0, l.Q - uf.power) : l.Q, can: !p.noRads && (r.radManual ? own.length > 0 : spots.length > 0) };
+  });
+  for (const g of new Set(pre.map((x) => x.g))) {
+    if (g.length < 2) continue;
+    const list = pre.filter((x) => x.g === g);
+    // Bir xonadagi iliq poldan ortgan issiqlik ochiq qo'shnisiga o'tadi
+    let extra = list.reduce((a, x) => a + (x.uf ? Math.max(0, x.uf.power - x.l.Q) : 0), 0);
+    for (const x of list) { const k = Math.min(extra, x.rest); x.rest -= k; extra -= k; }
+    // Devori qolmagan xonaning (masalan, xollning) issiqligini ochiq qo'shnilaridagi radiatorlar beradi
+    const takers = list.filter((x) => x.can), sum = takers.reduce((a, x) => a + x.l.Q, 0);
+    if (!takers.length) continue;
+    for (const x of list.filter((q) => !q.can && q.rest > 0)) {
+      for (const q of takers) q.rest += (x.rest * q.l.Q) / sum;
+      x.rest = 0; x.from = takers.map((q) => q.r.name).join(", ");
+    }
+  }
+
+  for (const { r, f, g, ti, l, uf, own, spots, rest, from } of pre) {
+    for (const k in totals) totals[k] += l.parts[k];
+    const dTm = tm - ti;
     // Qo'lda boshqariladigan xonada foydalanuvchi qo'ygan radiatorlar, aks holda avtomatik joylar
     let entries;
     // noRads: "faqat iliq pol" variantini hisoblash uchun, radiator qo'yilmaydi
     if (p.noRads) entries = [];
-    else if (r.radManual) entries = (p.radiators || []).filter((q) => q.room === r.id);
+    else if (r.radManual) entries = own;
     else if (rest < l.Q * 0.05) entries = [];
     else {
-      const spots = radiatorSpots(fv(p, f), r);
       const windows = spots.filter((s) => s.rank === 0).length;
       const units = Math.max(1, uf ? 1 : windows, Math.ceil(rest / unitMax(p.radType || "cast", p, dTm)));
       entries = [];
@@ -119,7 +139,8 @@ export function computeHeating(p) {
       }
       if (!entries.length) warnings.push(`${r.name}: radiator uchun bo'sh devor topilmadi.`);
     }
-    if (r.radManual && !entries.length && !uf) warnings.push(`${r.name}: radiator yo'q.`);
+    if (entries.some((e) => onBeam(views.get(f), r, e.side, e.off))) warnings.push(`${r.name}: radiator rigel ostidagi ochiq joyda turibdi, u yerda devor yo'q. Uni boshqa devorga suring.`);
+    if (r.radManual && !entries.length && !uf && !from) warnings.push(`${r.name}: radiator yo'q.`);
     const per = entries.length ? rest / entries.length : 0;
     let power = uf ? uf.power : 0;
     const labels = [];
@@ -133,11 +154,27 @@ export function computeHeating(p) {
         x: x - s.nx * 9, y: y - s.ny * 9, load: z.power, horiz: e.side === "n" || e.side === "s",
       });
     });
-    if ((entries.length || uf) && power < l.Q * 0.95) warnings.push(`${r.name}: ${uf ? "iliq pol va radiatorlar" : "radiatorlar"} ${Math.round(l.Q - power)} W kam beradi.`);
+    if (g.length < 2 && (entries.length || uf) && power < l.Q * 0.95) warnings.push(`${r.name}: ${uf ? "iliq pol va radiatorlar" : "radiatorlar"} ${Math.round(l.Q - power)} W kam beradi.`);
     const same = labels.every((x) => x === labels[0]);
     let label = !labels.length ? "" : same ? `${labels.length} × ${labels[0]}` : labels.join(", ");
     if (uf) label = `iliq pol ${Math.round(uf.power)} W` + (label ? ` + ${label}` : "");
-    rooms.push({ r, floor: f, A: l.A, Q: l.Q, power, label: label || "yo'q", units: entries.length, ti: t.ti, manual: !!r.radManual, ufh: uf });
+    rooms.push({ r, floor: f, A: l.A, Q: l.Q, power, label: label || (from ? `ochiq: ${from}` : "yo'q"), units: entries.length, ti, short: power < l.Q * 0.95, manual: !!r.radManual, ufh: uf });
+  }
+
+  // Ochiq xonalarda issiqlik yetishi birgalikda tekshiriladi
+  for (const g of new Set(pre.map((x) => x.g))) {
+    if (g.length < 2) continue;
+    const list = rooms.filter((x) => g.includes(x.r)), need = list.reduce((a, x) => a + x.Q, 0), have = list.reduce((a, x) => a + x.power, 0);
+    const short = have < need * 0.95;
+    list.forEach((x) => (x.short = short && x.short));
+    if (short) warnings.push(`${g.map((r) => r.name).join(" + ")} (ochiq): isitish ${Math.round(need - have)} W kam beradi.`);
+  }
+  for (const o of p.openings.filter((q) => q.kind === "beam")) {
+    const r = p.rooms.find((q) => q.id === o.room);
+    if (!r || floorOf(r) >= (p.floors || 1)) continue;
+    const n = neighbour(views.get(floorOf(r)), r, o.side, o.off);
+    if (!n) warnings.push(`${r.name}: rigel ortida xona yo'q, u tashqariga ochilib qolgan. Issiqlik hisobida bu joy devor deb olindi.`);
+    else if (ROOM_TYPES[r.type].heated !== ROOM_TYPES[n.type].heated) warnings.push(`${r.name} va ${n.name}: isitiladigan xona isitilmaydigan xonaga ochiq. Bu yerga devor va eshik kerak, issiqlik hisobida u devor deb olindi.`);
   }
 
   const Q = rooms.reduce((a, x) => a + x.Q, 0);
@@ -178,7 +215,7 @@ export function computeHeating(p) {
     warnings.push(`${f + 1}-qavatda kollektor avtomatik joylandi. "Kollektor" asbobi bilan o'zingiz qo'yishingiz mumkin.`);
   }
   const nearest = (f, x, y) => mans.filter((m) => m.floor === f).sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0];
-  const cache = new Map(), gridOf = (f) => { if (!cache.has(f)) cache.set(f, Object.assign(buildGrid(fv(p, f)), { turn: TURN })); return cache.get(f); };
+  const cache = new Map(), gridOf = (f) => { if (!cache.has(f)) cache.set(f, Object.assign(buildGrid(fv(p, f), { beam: 2 }), { turn: TURN })); return cache.get(f); };
   const star = (m, t, kind) => {
     const r = routeTree(gridOf(m.floor), m, [t]);
     const len = r.length;
@@ -209,7 +246,7 @@ export function computeHeating(p) {
     ...(collector ? [] : rads.map((r) => ({ x: r.x, y: r.y, floor: r.floor, load: r.power + ENC }))),
     ...out.manifolds.map((m) => ({ x: m.x, y: m.y, floor: m.floor, load: m.load + 2 * ENC })),
   ];
-  const net = multiFloor(p, boiler, mainTargets, { turn: TURN, farFirst: true });
+  const net = multiFloor(p, boiler, mainTargets, { turn: TURN, farFirst: true, open: 4 });
   // Issiq suv cherdakdan tushsa, u yerda devor yo'q: issiq liniya alohida, to'g'riroq yo'l bilan tortiladi.
   // Cherdak faqat uy ustida, tashqarisi qimmat; eshik va devorlar to'siq emas
   const supTargets = grav ? mainTargets.map((t) => ({ ...t })) : null;
@@ -225,6 +262,7 @@ export function computeHeating(p) {
   if (net.risers.some((q) => q.auto)) warnings.push("Stoyak avtomatik joylandi. Reja bo'limida o'zingiz qo'yishingiz mumkin.");
 
   // Eng uzun halqa bo'yicha taxminiy qarshilik
+  if (floorList(p).some((f) => crossesBeam(views.get(f), net.segs.filter((s) => floorOf(s) === f)))) warnings.push("Qaytish yoki issiq suv quvuri rigel ochgan joydan, poldan o'tadi: u yerda uni polga, styajka ichiga izolyatsiya bilan yotqizing.");
   const longest = Math.max(0, ...rads.map((r) => Math.hypot(r.x - boiler.x, r.y - boiler.y) / 100)) * 2.6;
   // O'zi aylanishda bosim: issiq va sovuq suv og'irligi farqi, qozon chuquriga bog'liq
   const H = 0.42 + p.pit / 100 - 0.55;

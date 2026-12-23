@@ -6,6 +6,7 @@ export const ROOM_TYPES = {
   bedroom: { name: "Yotoqxona", ti: 22, n: 0.5, heated: true },
   kitchen: { name: "Oshxona", ti: 20, n: 1, heated: true },
   bath: { name: "Hammom", ti: 25, n: 1, heated: true },
+  lobby: { name: "Xoll", ti: 20, n: 0.5, heated: true },
   hall: { name: "Yo'lak", ti: 18, n: 0.5, heated: true },
   boiler: { name: "Qozonxona", ti: 10, n: 1, heated: false },
   store: { name: "Omborxona", ti: 10, n: 0.3, heated: false },
@@ -107,7 +108,9 @@ export function room(type, x, y, w, d, name) {
   return { id: uid(), type, name: name || ROOM_TYPES[type].name, x, y, w, d };
 }
 export function opening(kind, roomId, side, off, extra = {}) {
-  const base = { door: { w: 90, h: 210, sill: 0 }, entry: { w: 100, h: 210, sill: 0 }, window: { w: 150, h: 150, sill: 90 } }[kind];
+  const base = { door: { w: 90, h: 210, sill: 0 }, entry: { w: 100, h: 210, sill: 0 }, window: { w: 150, h: 150, sill: 90 },
+    // Rigel: devor o'rnida ochiq joy, tepasida to'sin. full: qo'shni xona bilan umumiy devorning hammasi ochiladi; bh: to'sin balandligi
+    beam: { w: 300, h: 260, sill: 0, bh: 40, full: true } }[kind];
   return { id: uid(), kind, room: roomId, side, off, ...base, ...extra };
 }
 export function item(kind, x, y) {

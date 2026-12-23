@@ -1,6 +1,6 @@
 // 2D reja muharriri (SVG). Tahrirlash xona, ochilma va jihozlar ustida ishlaydi.
 import { ITEM_KINDS, ROOM_TYPES, item, kindOf, opening, room } from "./model.js";
-import { bounds, cornerAngle, floorOf, fv, nearestSide, nearestWall, openingRect, roomAt } from "./geometry.js";
+import { bounds, columnRects, cornerAngle, fitBeams, floorOf, fv, nearestSide, nearestWall, neighbour, onBeam, openingRect, roomAt, sharedSpan } from "./geometry.js";
 
 const SNAP = 10;
 const snap = (v) => Math.round(v / SNAP) * SNAP;
@@ -70,6 +70,13 @@ function wallAngle(p, i, k) {
 }
 function openSymbol(p, o, z) {
   const r = p.rooms.find((x) => x.id === o.room), L = o.w;
+  if (o.kind === "beam") {
+    // To'sin tepada: chetlari uzuq chiziq bilan, ustunlar to'ldirilgan kvadrat
+    const h = z.axis === "h", cx = z.x + z.w / 2, cy = z.y + z.d / 2;
+    return `<path class="sym beam" d="${h ? `M${z.x} ${z.y}h${z.w}M${z.x} ${z.y + z.d}h${z.w}` : `M${z.x} ${z.y}v${z.d}M${z.x + z.w} ${z.y}v${z.d}`}"/>` +
+      columnRects(p, o).map((c) => `<rect class="col" x="${c.x}" y="${c.y}" width="${c.w}" height="${c.d}"/>`).join("") +
+      (L >= 120 ? `<text class="bt" x="${cx}" y="${cy + 5}" ${h ? "" : `transform="rotate(-90 ${cx} ${cy})"`}${columnRects(p, o).length % 2 ? ` dx="${-Math.min(L / 4, 90)}"` : ""}>Rigel</text>` : "");
+  }
   if (o.kind === "window") {
     return z.axis === "h"
       ? `<path class="sym" d="M${z.x} ${z.y + z.d / 2}h${z.w}"/>`
@@ -140,8 +147,23 @@ export class Editor {
       }
       return;
     }
+    if (tool === "beam") {
+      const s = nearestSide(v, q.x, q.y);
+      if (!s) return;
+      if (!neighbour(v, s.room, s.side, s.off)) return c.notice("Rigel ikki xona orasidagi devorga qo'yiladi. Bu devor ortida xona yo'q.");
+      c.commit();
+      const o = opening("beam", s.room.id, s.side, s.off);
+      c.p.openings.push(o); fitBeams(c.p);
+      // Ochilgan devordagi eshik va derazalar endi kerak emas
+      const z = openingRect(v, o);
+      const hit = v.openings.filter((x) => x !== o).filter((x) => { const y = openingRect(v, x); return y && y.x < z.x + z.w && z.x < y.x + y.w && y.y < z.y + z.d && z.y < y.y + y.d; });
+      c.p.openings = c.p.openings.filter((x) => !hit.includes(x));
+      c.select({ type: "open", id: o.id }); c.changed();
+      return;
+    }
     if (tool === "rad") {
       const s = nearestSide(v, q.x, q.y);
+      if (s && onBeam(v, s.room, s.side, s.off)) return c.notice("Bu yer rigel bilan ochilgan, devor yo'q. Radiatorni boshqa devorga qo'ying.");
       if (s) c.addRadiator(s.room, s.side, s.off);
       return;
     }
@@ -227,7 +249,9 @@ export class Editor {
       const r = this.ctx.p.rooms.find((x) => x.id === d.o.room);
       const h = d.o.side === "n" || d.o.side === "s";
       const len = h ? r.w : r.d, half = d.o.w / 2;
-      d.o.off = Math.max(half, Math.min(len - half, snap(h ? q.x - r.x : q.y - r.y)));
+      // Rigel faqat qo'shni xona bilan umumiy devor ichida suriladi
+      const sp = (d.o.kind === "beam" && sharedSpan(fv(this.ctx.p, floorOf(r)), r, d.o.side, d.o.off)) || [0, len];
+      d.o.off = Math.max(sp[0] + half, Math.min(sp[1] - half, snap(h ? q.x - r.x : q.y - r.y)));
     }
     if (d.type === "handle") {
       const r = d.r, o = d.o, min = 100;

@@ -3,7 +3,7 @@ import { PANEL_HEIGHTS, PANEL_TYPES, RAD_KINDS } from "./radiators.js";
 import { COVERS, STEPS } from "./ufh.js";
 import { CABLE_SPECS, METALS, SECTIONS, busCount, lightOf, watts } from "./electric.js";
 import { Editor } from "./editor.js";
-import { floorList, floorOf, fv, overlaps } from "./geometry.js";
+import { beamCols, fitBeams, floorList, floorOf, fv, overlaps, sharedSpan } from "./geometry.js";
 import { computeHeating, heatingBom, schemeParts } from "./heating.js";
 import { computeElectric, electricBom } from "./electric.js";
 import { computePlumbing, plumbingBom, pumped } from "./plumbing.js";
@@ -12,7 +12,7 @@ import { EXTRA_GROUP, HEAT_PREFIX, priceOf, renderReport } from "./report.js";
 const $ = (id) => document.getElementById(id);
 const KEY = "santex-loyiha";
 const TOOLS = {
-  plan: [["select", "Tanlash"], ["room", "Xona chizish"], ["door", "Ichki eshik"], ["entry", "Kirish eshigi"], ["window", "Deraza"], ["stairs", "Zina"], ["riser", "Stoyak"]],
+  plan: [["select", "Tanlash"], ["room", "Xona chizish"], ["door", "Ichki eshik"], ["entry", "Kirish eshigi"], ["window", "Deraza"], ["beam", "Rigel (ochiq o'tish)"], ["stairs", "Zina"], ["riser", "Stoyak"]],
   heat: [["select", "Tanlash"], ["boiler", "Qozon"], ["rad", "Radiator qo'shish"], ["manifold", "Kollektor"]],
   elec: [["select", "Tanlash"], ["panel", "Shchit"], ["jbox", "Korobka"], ["light", "Chiroq"], ["switch", "Viklyuchatel"], ["socket", "Rozetka"], ["power", "Quvvatli rozetka"]],
   plumb: [["select", "Tanlash"], ["waterin", "Suv kirishi"], ["tank", "Suv bochkasi"],["sewerout", "Kanalizatsiya chiqishi"], ["sink", "Rakovina"], ["toilet", "Unitaz"], ["squat", "Chashagen"], ["wudu", "Tahorat joyi"], ["bathtub", "Vanna"], ["shower", "Dush"], ["washer", "Kir mashinasi"], ["heater", "Suv isitkich"]],
@@ -55,9 +55,13 @@ const ctx = {
     this.sel = { type: "rad", id: n.id };
     this.changed();
   },
-  select(s) { this.sel = s; renderSide(); editor.draw(); },
+  msg: "",
+  notice(t) { this.msg = t; renderSide(); },
+  select(s) { this.sel = s; this.msg = ""; renderSide(); editor.draw(); },
   changed() {
     if (this.pending) { this.undo.push(this.pending); this.undo.length > 60 && this.undo.shift(); this.redo = []; this.pending = null; }
+    this.msg = "";
+    fitBeams(this.p);
     recompute(); save();
   },
 };
@@ -185,6 +189,14 @@ function selectionHtml() {
   }
   if (s.type === "open") {
     const o = p.openings.find((x) => x.id === s.id); if (!o) return "";
+    if (o.kind === "beam") {
+      const r = p.rooms.find((x) => x.id === o.room), sp = r && sharedSpan(fv(p, floorOf(r)), r, o.side, o.off), max = sp ? sp[1] - sp[0] : o.w;
+      return `<h2>Rigel (ochiq o'tish)</h2><label class="chk"><input type="checkbox" id="oFull" ${o.full ? "checked" : ""}> Devor to'liq ochiladi (${max} sm)</label>` +
+        `<div class="row">` + field("oW", "Ochiq joy eni, sm", numI("oW", o.w, 60, max)) + field("oBh", "To'sin balandligi, sm", numI("oBh", o.bh ?? 40, 10, 100, 5)) + `</div>` +
+        field("oCols", "Ustunlar soni (bo'sh: avtomatik)", `<input type="number" id="oCols" min="0" max="10" step="1" value="${o.cols ?? ""}" placeholder="${beamCols(o)}">`) +
+        `<p class="hint">Poldan to'singacha ${o.h} sm. Ustun avtomatik har 6 m oraliqqa qo'yiladi, bu taxminiy: to'sin va ustun kesimini konstruktor hisoblashi kerak. Ochiq xonalar bitta havo hajmi sifatida isitiladi.</p>` +
+        `<button class="del" id="del">Rigelni o'chirish, devorni qaytarish</button>`;
+    }
     const n = { door: "Ichki eshik", entry: "Kirish eshigi", window: "Deraza" }[o.kind];
     return `<h2>${n}</h2><div class="row">` + field("oW", "Eni, sm", numI("oW", o.w, 50, 400)) + field("oH", "Balandligi, sm", numI("oH", o.h, 50, 300)) + `</div>` +
       (o.kind === "window" ? field("oS", "Tokcha, sm", numI("oS", o.sill, 0, 200)) : "") +
@@ -338,7 +350,7 @@ function resultHtml() {
   return "";
 }
 function renderSide() {
-  $("side").innerHTML = selectionHtml() + resultHtml();
+  $("side").innerHTML = (ctx.msg ? warningsHtml([ctx.msg]) : "") + selectionHtml() + resultHtml();
 }
 
 let repRows = [], repVars = [];
@@ -376,7 +388,7 @@ function heatVariants(p, res) {
   const info = (vName, q, h, current) => ({
     name: vName, current, rows: heatRows(q, h), kw: h.boilerKw, rads: h.rads.length, secs: h.secs,
     ufhArea: (h.ufh || []).reduce((a, u) => a + (u.room.w * u.room.d) / 1e4, 0), pipe: (h.pipeTotal || 0) + (h.ufhPipe || 0) + Object.values(h.starLens || {}).reduce((a, b) => a + b, 0),
-    short: h.rooms.filter((x) => x.power < x.Q * 0.95).map((x) => x.r.name),
+    short: h.rooms.filter((x) => x.short).map((x) => x.r.name),
   });
   const make = (vName, ufh, noRads) => {
     const q = JSON.parse(JSON.stringify(p));
@@ -478,7 +490,8 @@ $("side").addEventListener("change", (e) => {
   const set = {
     rName: () => (r.name = v), rW: () => (r.w = n), rD: () => (r.d = n),
     rType: () => { r.type = v; r.name = ROOM_TYPES[v].name; },
-    oW: () => (o.w = n), oH: () => (o.h = n), oS: () => (o.sill = n),
+    oFull: () => (o.full = e.target.checked), oBh: () => (o.bh = Math.max(10, Math.min(100, n || 40))), oCols: () => (o.cols = v === "" ? undefined : Math.max(0, Math.min(10, Math.round(n)))),
+    oW: () => { o.w = o.kind === "beam" ? Math.max(60, n || 60) : n; if (o.kind === "beam") o.full = false; }, oH: () => (o.h = n), oS: () => (o.sill = n),
     pName: () => (p.name = v), pWallC: () => (p.wallColor = v), pH: () => (p.h = n), pT: () => (p.wallT = n), pMat: () => (p.wallMaterial = v),
     pIns: () => (p.ins = n), pOut: () => (p.tout = n), pReg: () => (p.regime = v),
     pFloors: () => { p.floors = n; view3dFramed = false; }, pSlab: () => (p.slab = n),

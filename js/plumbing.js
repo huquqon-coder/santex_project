@@ -20,7 +20,7 @@ const SLOPE = { 50: 0.03, 110: 0.02 };
 // PPR diametriga mos rezba
 const THREAD = { 20: '1/2"', 25: '3/4"', 32: '1"', 40: '1 1/4"' };
 const START_DEPTH = 0.1; // sifon chiqishi poldan pastda, m
-const G = { door: 25, wall: 3, outside: 2 };
+const G = { door: 25, wall: 3, outside: 2, beam: 2 };
 
 // Bir vaqtda ishlash ehtimoli bilan hisobiy sarf (DIN 1988-300, turar joy)
 const design = (sum) => (sum <= 0.2 ? sum : Math.max(0.15, Math.min(sum, 1.48 * sum ** 0.19 - 0.94)));

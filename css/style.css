@@ -123,6 +123,11 @@ input:not([type=checkbox]), select { font: 14px var(--body); padding: 5px 7px; b
 #plan .op { stroke: var(--fg); stroke-width: 1.5; cursor: ew-resize; }
 #plan .op.window { fill: #a9d6ea; }
 #plan .op.door { fill: var(--room); }
+#plan .op.beam { fill: var(--room); stroke: none; }
+#plan .op.beam.s { stroke: var(--accent); }
+#plan .sym.beam { stroke-dasharray: 14 8; stroke-width: 2.5; }
+#plan .col { fill: var(--fg); pointer-events: none; }
+#plan .bt { font: 500 15px var(--mono); fill: var(--muted); text-anchor: middle; pointer-events: none; }
 #plan .op.entry { fill: var(--accent); }
 #plan .op.s { stroke: var(--accent); stroke-width: 5; }
 #plan .it { cursor: move; }

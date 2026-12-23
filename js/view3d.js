@@ -5,7 +5,7 @@ import { FIX, hotOf, pumped } from "./plumbing.js";
 // Pol ostidagi qatlamlar, m (toza pol sathi 0): iliq pol stяжkada, suv quvurlari undan pastroqda,
 // kanalizatsiya eng pastda. Isitish magistrali pol ustida plintus bo'ylab qoladi.
 const Y_UFH = -0.035, Y_WATER = -0.07, Y_SEWER = { 50: -0.14, 110: -0.22 };
-import { bounds, cornerAngle, floorList, floorOf, fv, nearestWall, openingRect, roomAt, sideInfo, wallBoxes } from "./geometry.js";
+import { bounds, columnRects, cornerAngle, floorList, floorOf, fv, nearestWall, openingRect, roomAt, sideInfo, wallBoxes } from "./geometry.js";
 import * as P from "./models3d.js";
 
 const THREE = window.THREE;
@@ -67,6 +67,7 @@ export class View3D {
       hot: std(0xd8392c, { roughness: 0.4 }), blue: std(0x2574cc, { roughness: 0.4 }),
       sewer: std(0xc8652b, { roughness: 0.5 }), cable: std(0xe2b52c), over: std(0x7fb6c2, { roughness: 0.4 }),
       roof: new THREE.MeshStandardMaterial({ map: this.tex.roof, side: THREE.DoubleSide, roughness: 0.8 }),
+      beam: new THREE.MeshStandardMaterial({ color: 0x8f9a9f, transparent: true, opacity: 0.5, depthWrite: false }),
       ghost: new THREE.MeshStandardMaterial({ color: 0x8a9aa2, transparent: true, opacity: 0.14, depthWrite: false }),
     };
     this.root = this.group = new THREE.Group(); this.scene.add(this.root);
@@ -240,6 +241,17 @@ export class View3D {
     const see = !ghost && mode !== "full" && (opt.heat || opt.plumb);
     const seeThrough = (mt) => { mt.transparent = true; mt.opacity = 0.5; mt.depthWrite = false; return mt; };
 
+    const floorMat = (r) => {
+      let mat = this.mat.cold;
+      if (ghost) mat = this.mat.ghost;
+      else if (ROOM_TYPES[r.type].heated) {
+        const key = r.type === "bath" ? "bath" : r.type === "kitchen" ? "tile" : "wood";
+        const t = this.tex[key].clone(); t.needsUpdate = true; t.repeat.set(m(r.w) / 1.2, m(r.d) / 1.2);
+        mat = new THREE.MeshStandardMaterial({ map: t, roughness: key === "wood" ? 0.7 : 0.35 });
+      }
+      return see ? seeThrough(mat === this.mat.cold ? mat.clone() : mat) : mat;
+    };
+
     for (const b of wallBoxes(p)) this.box(m(b.x), -under, m(b.y), m(b.w), wallH + under, m(b.d), W);
     for (const o of p.openings) {
       const q = openingRect(p, o); if (!q) continue;
@@ -247,6 +259,15 @@ export class View3D {
       const top = m(o.sill + o.h), sill = m(o.sill);
       if (o.sill) this.box(x, 0, z, w, Math.min(sill, wallH), d, W);
       if (top < wallH) this.box(x, top, z, w, wallH - top, d, W);
+      if (o.kind === "beam") {
+        // Rigel: to'sin, ustunlar va devor o'rnidagi pol. Devorlar kesilgan ko'rinishda to'sin shaffof
+        if (top >= wallH) { const g = this.box(x, top, z, w, H - top, d, ghost ? this.mat.ghost : this.mat.beam); if (g) g.castShadow = false; }
+        for (const c of columnRects(p, o)) this.box(m(c.x), -under, m(c.y), m(c.w), Math.min(top, wallH) + under, m(c.d), W);
+        const r = p.rooms.find((q) => q.id === o.room);
+        this.box(x, -0.02, z, w, 0.02, d, floorMat({ ...r, w: q.w, d: q.d }));
+        if (f > 0) this.box(x, -slab, z, w, slab - 0.02, d, ghost ? this.mat.ghost : see ? seeThrough(this.mat.cold.clone()) : this.mat.cold);
+        continue;
+      }
       if (ghost) continue;
       const cx = x + w / 2, cz = z + d / 2, along = q.axis === "h", vis = Math.min(top, wallH);
       const len = along ? w : d;
@@ -256,15 +277,7 @@ export class View3D {
       this.group.add(obj);
     }
     for (const r of p.rooms) {
-      const lowered = r === pitRoom ? -pitD : 0;
-      let mat = this.mat.cold;
-      if (ghost) mat = this.mat.ghost;
-      else if (ROOM_TYPES[r.type].heated) {
-        const key = r.type === "bath" ? "bath" : r.type === "kitchen" ? "tile" : "wood";
-        const t = this.tex[key].clone(); t.needsUpdate = true; t.repeat.set(m(r.w) / 1.2, m(r.d) / 1.2);
-        mat = new THREE.MeshStandardMaterial({ map: t, roughness: key === "wood" ? 0.7 : 0.35 });
-      }
-      if (see) mat = seeThrough(mat === this.mat.cold ? mat.clone() : mat);
+      const lowered = r === pitRoom ? -pitD : 0, mat = floorMat(r);
       if (f === 0) this.box(m(r.x), lowered - 0.02, m(r.y), m(r.w), 0.02, m(r.d), mat);
       else this.slabPlate([r], -0.02, 0.02, mat, all, f);
     }
